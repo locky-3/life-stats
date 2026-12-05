@@ -24,6 +24,7 @@ from statquest.contracts import (
     RulesValidationError,
 )
 from statquest.core import storage
+from statquest.core.game import NullGameService
 from statquest.core.scheduler import RecomputeDebouncer
 from statquest.core.settings import Settings
 from statquest.main import create_app
@@ -515,7 +516,9 @@ async def test_multipart_split_boundaries_and_incomplete_body(app, settings):
 
 def test_engine_connector_and_token_fallback(settings):
     settings.webhook_token = None
-    app = create_app(settings, connectors=[])
+    # Inject the null service explicitly: once the real engine is merged, create_game_service no longer
+    # raises NotImplementedError, but this test must still cover the "engine unavailable" path (0010).
+    app = create_app(settings, connectors=[], game_service=NullGameService())
     with TestClient(app) as client:
         assert client.get(API + "/health").status_code == 200
         assert client.get(API + "/connectors").json() == []
