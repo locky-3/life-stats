@@ -8,12 +8,13 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @c1d9e2c | 2 · re-review r2 | Fix r1 done (8 items; 390 tests on rebased branch). Orchestrator r2: APPROVE. Codex re-review running |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 162 tests, gitleaks green. Follow-up queued (decision 0009) |
 | ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @3b50f79 | 2 · fix round 1 | Codex: REQUEST_CHANGES (6). Orchestrator: REQUEST_CHANGES (0006). Claude fixing |
-| ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @1e2a429 | 2 · fix round 1 | Claude: REQUEST_CHANGES (3). Orchestrator: REQUEST_CHANGES (+ Spotify local files). Codex fixing |
+| ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @372c332 | 2 · re-review r2 | Fix r1 done (215 tests, rebased on main). Claude re-review running; orchestrator r2 check |
 | ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @527850a | 1 · building (resumed) | Continue from partial: CI, e2e, Makefile, README, CONNECTORS.md |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-connectors-b fix r1 done (372c332, green) → Claude re-review r2 launched.
 - ws-engine fix r1 done; ws-core test assumed the engine stub → orchestrator test-only fix on main (decision 0010, a3560a4). Engine rebased (c1d9e2c), orchestrator trial: APPROVE; Codex re-review r2 launched.
 - ws-connectors-b Claude review: REQUEST_CHANGES (sleep split across awake gaps, import aborts on one bad record, Shortcuts double count); orchestrator adds Spotify local-file crash → fix r1 (Codex).
 - **ws-connectors-a merged** → integration → main (7d52052), pushed. Devops builder resumed. Decision 0009 (mock forced workout follow-up).
