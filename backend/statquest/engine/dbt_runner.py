@@ -147,10 +147,10 @@ def _release_duckdb_handles() -> None:
     env = DuckDBConnectionManager._ENV
     if env is not None:
         try:
-            env.close()
+            env.close()  # type: ignore[no-untyped-call]
         except Exception:  # pragma: no cover - best effort
             log.debug("ignoring error while closing dbt-duckdb environment", exc_info=True)
-        DuckDBConnectionManager.close_all_connections()
+        DuckDBConnectionManager.close_all_connections()  # type: ignore[no-untyped-call]
 
 
 def _failure_message(res: Any) -> str:

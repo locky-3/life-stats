@@ -110,7 +110,7 @@ class EngineGameService:
         error: str | None = None
         with self._db.lock:
             try:
-                text = self._read_rules_file()
+                text = self._rules_text_for_recompute()
                 rules = parse_rules(text)
                 # No DuckDB connection may be open while dbt runs (we hold the lock, so none is).
                 self._dbt.run()
@@ -181,6 +181,14 @@ class EngineGameService:
 
     def _read_rules_file(self) -> str:
         return self._rules_path.read_text(encoding="utf-8")
+
+    def _rules_text_for_recompute(self) -> str:
+        try:
+            return self._read_rules_file()
+        except FileNotFoundError:
+            raise RulesValidationError([f"rules: file not found: {self._rules_path}"]) from None
+        except UnicodeDecodeError:
+            raise RulesValidationError(["rules: file is not valid UTF-8"]) from None
 
     def _remember_rules(self, text: str, rules: Rules) -> None:
         with self._cache_lock:
