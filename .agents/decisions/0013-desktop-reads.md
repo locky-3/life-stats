@@ -10,4 +10,4 @@ ID. The profile and avatar reads run independently of event sync, so a failed re
 activity and sync history available. HTTPX and httpcore logs use warning level or above to keep
 provider response traces out of application logs.
 
-See [the desktop API contract](../../CONTRACTS.md#-desktop-reads-macos-client).
+See [the desktop API contract](../../CONTRACTS.md#11-desktop-reads-macos-client).

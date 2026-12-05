@@ -1,5 +1,6 @@
 """Read the account's canonical activity calendar without changing ingest state."""
 
+import asyncio
 from datetime import date
 
 import httpx
@@ -12,6 +13,8 @@ from statquest.contracts import ConnectorError, ConnectorSettings
 MAX_AVATAR_ID = 2**63 - 1
 AVATAR_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 _MAX_AVATAR_BYTES = 256 * 1024
+_PROFILE_DEADLINE_SECONDS = 10
+_AVATAR_DEADLINE_SECONDS = 5
 _PROFILE_UNAVAILABLE = "GitHub profile is unavailable"
 _AVATAR_UNAVAILABLE = "GitHub avatar is unavailable"
 
@@ -56,7 +59,7 @@ class _Calendar(BaseModel):
 
 
 class _Collection(BaseModel):
-    contributionCalendar: _Calendar
+    contributionCalendar: _Calendar | None
 
 
 class _Repositories(BaseModel):
@@ -83,7 +86,10 @@ class _ProfileResponse(BaseModel):
 async def get_profile(settings: ConnectorSettings) -> GitHubProfile:
     login, token = github_credentials(settings)
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with (
+            asyncio.timeout(_PROFILE_DEADLINE_SECONDS),
+            httpx.AsyncClient(timeout=10, follow_redirects=False) as client,
+        ):
             response = await client.post(
                 "https://api.github.com/graphql",
                 headers={"Authorization": f"Bearer {token}"},
@@ -91,10 +97,8 @@ async def get_profile(settings: ConnectorSettings) -> GitHubProfile:
             )
             response.raise_for_status()
         payload = _ProfileResponse.model_validate_json(response.content)
-    except (httpx.HTTPError, ValidationError):
+    except (httpx.HTTPError, TimeoutError, ValidationError):
         raise ConnectorError(_PROFILE_UNAVAILABLE) from None
-    if payload.errors:
-        raise ConnectorError(_PROFILE_UNAVAILABLE)
     user = payload.data.user
     calendar = user.contributionsCollection.contributionCalendar if user.contributionsCollection else None
     nodes = user.repositories.nodes if user.repositories else None
@@ -119,12 +123,14 @@ async def get_profile(settings: ConnectorSettings) -> GitHubProfile:
         ]
         if calendar
         else [],
+        partial=bool(payload.errors),
     )
 
 
 async def get_avatar(avatar_id: int) -> tuple[bytes, str]:
     try:
         async with (
+            asyncio.timeout(_AVATAR_DEADLINE_SECONDS),
             httpx.AsyncClient(timeout=5, follow_redirects=False) as client,
             client.stream(
                 "GET",
@@ -144,6 +150,6 @@ async def get_avatar(avatar_id: int) -> tuple[bytes, str]:
                 body.extend(chunk)
             if not body:
                 raise ConnectorError(_AVATAR_UNAVAILABLE)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, TimeoutError):
         raise ConnectorError(_AVATAR_UNAVAILABLE) from None
     return bytes(body), media_type

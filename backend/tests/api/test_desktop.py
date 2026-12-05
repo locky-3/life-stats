@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import json
 from datetime import UTC, datetime
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from statquest.api import schemas
 from statquest.connectors.github import CONNECTOR
+from statquest.connectors.github import profile as github_reads
 from statquest.contracts import Event
 from statquest.core import storage
 from statquest.core.game import NullGameService
@@ -191,6 +193,7 @@ def test_github_profile_converts_authorized_graphql_response(github_app, respx_m
         ],
         "total_contributions": 2,
         "days": [{"day": "2026-12-01", "count": 2}],
+        "partial": False,
     }
     assert TOKEN not in response.text
     assert TOKEN not in caplog.text
@@ -209,7 +212,46 @@ def test_github_profile_allows_unavailable_optional_data(github_app, respx_mock)
         "repositories": [],
         "total_contributions": None,
         "days": [],
+        "partial": False,
     }
+
+
+def test_github_profile_preserves_available_data_with_graphql_errors(github_app, respx_mock, caplog):
+    respx_mock.post(GRAPHQL).respond(
+        json={
+            "errors": [{"path": ["user", "repositories", "nodes", 1], "message": TOKEN}],
+            "data": {
+                "user": {
+                    "login": "tester",
+                    "name": "Test Profile",
+                    "databaseId": 42,
+                    "repositories": {
+                        "nodes": [{"nameWithOwner": "tester/project", "isPrivate": False}, None],
+                    },
+                    "contributionsCollection": {
+                        "contributionCalendar": {
+                            "totalContributions": 2,
+                            "weeks": [{"contributionDays": [{"date": "2026-12-01", "contributionCount": 2}]}],
+                        }
+                    },
+                }
+            },
+        }
+    )
+    with TestClient(github_app) as client:
+        response = client.get(PROFILE)
+    assert response.status_code == 200
+    assert response.json() == {
+        "login": "tester",
+        "name": "Test Profile",
+        "avatar_id": 42,
+        "repositories": [{"name": "tester/project", "private": False}],
+        "total_contributions": 2,
+        "days": [{"day": "2026-12-01", "count": 2}],
+        "partial": True,
+    }
+    assert TOKEN not in response.text
+    assert TOKEN not in caplog.text
 
 
 @pytest.mark.parametrize("configuration", ["missing", "disabled", "invalid"])
@@ -241,7 +283,10 @@ def test_github_reads_with_unavailable_configuration(github_settings, respx_mock
         httpx.Response(200, json={"data": {"user": None}}),
         httpx.Response(200, json={"data": {"user": {"login": "tester", "databaseId": 0}}}),
         httpx.Response(200, json={"data": {"user": {"login": "tester", "name": TOKEN}}}),
-        httpx.Response(200, json={"errors": [{"message": TOKEN}], "data": {"user": {"login": "tester"}}}),
+        httpx.Response(200, json={"errors": [{"message": TOKEN}]}),
+        httpx.Response(200, json={"errors": [{"message": TOKEN}], "data": {"user": None}}),
+        httpx.Response(200, json={"errors": [{"message": TOKEN}], "data": {"user": {"login": ""}}}),
+        httpx.Response(200, json={"errors": [{"message": "partial"}], "data": {"user": {"login": TOKEN}}}),
         httpx.ReadTimeout(TOKEN),
     ],
     ids=[
@@ -252,7 +297,10 @@ def test_github_reads_with_unavailable_configuration(github_settings, respx_mock
         "unknown-user",
         "invalid-avatar-id",
         "reflected-token",
-        "graphql-errors-with-data",
+        "graphql-errors-without-data",
+        "graphql-errors-with-null-user",
+        "graphql-errors-with-invalid-user",
+        "graphql-errors-with-reflected-token",
         "timeout",
     ],
 )
@@ -357,8 +405,58 @@ def test_github_avatar_rejects_unusable_upstream(github_app, respx_mock, status,
     assert response.json() == {"detail": "GitHub avatar is unavailable", "errors": []}
 
 
-@pytest.mark.parametrize("avatar_id", ["0", "-1", "abc", str(2**63)])
+@pytest.mark.parametrize(
+    "avatar_id", ["0", "-1", "abc", str(2**63), "+42", "4_2", "42.0", "042", "\uff14\uff12", "42%0A"]
+)
 def test_github_avatar_rejects_invalid_id_before_fetching(github_app, respx_mock, avatar_id):
     with TestClient(github_app) as client:
         assert client.get(f"{AVATAR}/{avatar_id}").status_code == 422
     assert all(call.request.url.host != "avatars.githubusercontent.com" for call in respx_mock.calls)
+
+
+class StalledBody(httpx.AsyncByteStream):
+    def __init__(self, body):
+        self.body = body
+
+    async def __aiter__(self):
+        yield self.body[:1]
+        await asyncio.sleep(0.5)
+        yield self.body[1:]
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "path", "media_type", "body", "deadline", "detail"),
+    [
+        (
+            "POST",
+            GRAPHQL,
+            PROFILE,
+            "application/json",
+            b'{"data":{"user":{"login":"tester"}}}',
+            "_PROFILE_DEADLINE_SECONDS",
+            "GitHub profile is unavailable",
+        ),
+        (
+            "GET",
+            AVATAR_UPSTREAM,
+            f"{AVATAR}/42",
+            "image/png",
+            b"image",
+            "_AVATAR_DEADLINE_SECONDS",
+            "GitHub avatar is unavailable",
+        ),
+    ],
+    ids=["profile", "avatar"],
+)
+def test_github_reads_enforce_total_deadline(
+    github_app, respx_mock, monkeypatch, method, url, path, media_type, body, deadline, detail
+):
+    monkeypatch.setattr(github_reads, deadline, 0.25)
+    route = respx_mock.request(method, url).respond(
+        200, headers={"Content-Type": media_type}, stream=StalledBody(body)
+    )
+    with TestClient(github_app) as client:
+        response = client.get(path)
+    assert route.called
+    assert response.status_code == 502
+    assert response.json() == {"detail": detail, "errors": []}

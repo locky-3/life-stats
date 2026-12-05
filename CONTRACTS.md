@@ -138,7 +138,7 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 | GET `/character` | `?day=` | `Character` | `day` defaults to today (configured tz) |
 | GET `/stats/{stat_id}/breakdown` | `?day=` | `StatBreakdown` | 404 unknown stat |
 | GET `/history` | `?start=&end=` | `list[HistoryDay]` | default last 30 days; max 366 days |
-| GET `/metrics/daily` | `?start=&end=&kinds=a,b` | `list[DailyMetric]` | |
+| GET `/metrics/daily` | `?start=&end=&kinds=a,b&source=` | `list[DailyMetric]` | Optional source filter, see §11 |
 | GET `/quests` | `?day=` | `list[Quest]` | |
 | GET `/achievements` | – | `list[Achievement]` | |
 | GET `/buffs` | `?day=` | `list[Buff]` | |
@@ -146,6 +146,8 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 | DELETE `/events/{source}/{source_event_id}` | – | 204 | only `source == "manual"`, else 403 |
 | POST `/manual-entries` | `ManualEntryIn` | `EventOut` (201) | 422 on bad kind/unit |
 | GET `/connectors` | – | `list[ConnectorInfo]` | never returns secret values |
+| GET `/connectors/github/profile` | – | `GitHubProfile` | Profile, visible repositories and contribution calendar, see §11 |
+| GET `/connectors/github/avatar/{avatar_id}` | Positive signed 64-bit decimal ID | Image bytes | Media types and size limit in §11 |
 | POST `/connectors/{id}/sync` | – | `SyncAccepted` (202) | 409 if not enabled or not PULL |
 | GET `/connectors/{id}/runs` | `?limit=` (≤100, default 20) | `list[SyncRun]` | |
 | POST `/connectors/{id}/push` | raw body (≤ 5 MB) | `PushAccepted` | **requires** `Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN` (constant-time compare); 503 if token unset; 401 bad token; 400 `PayloadError` |
@@ -365,7 +367,8 @@ cd backend  && uv sync && uv run ruff check . && uv run ruff format --check . &&
 cd frontend && npm ci && npm run lint && npm run typecheck && npm test -- --run && npm run build
 gitleaks detect --no-banner --redact      # from repo root
 ```
-## § Desktop reads (macOS client)
+
+## 11. Desktop reads (macOS client)
 
 These GET endpoints use the `/api/v1` base path. Errors use the shared JSON shape
 `{"detail":"message","errors":[]}`. The `errors` array may contain validation messages.
@@ -408,6 +411,11 @@ The calendar dates come from GitHub. `name`, `avatar_id` and `total_contribution
 `repositories` and `days` are always arrays and can be empty. `avatar_id` is a positive signed 64-bit
 integer when present. `total_contributions` and each day's `count` are nonnegative integers.
 
+`partial` is `true` when GitHub reports GraphQL errors alongside a usable user profile. The server
+returns the available fields, with unavailable contribution data represented by `total_contributions: null`
+and `days: []`. Unavailable repositories are omitted from the array. Optional fields can also be absent
+when GitHub reports no GraphQL errors, in which case `partial` is `false`.
+
 ```json
 {
   "login":"tester",
@@ -415,22 +423,25 @@ integer when present. `total_contributions` and each day's `count` are nonnegati
   "avatar_id":42,
   "repositories":[{"name":"tester/project","private":false}],
   "total_contributions":2,
-  "days":[{"day":"2026-12-01","count":2}]
+  "days":[{"day":"2026-12-01","count":2}],
+  "partial":false
 }
 ```
 
 409 indicates missing or invalid configuration or a disabled GitHub connector. 502 indicates an
-upstream HTTP, network, GraphQL or response validation failure. Error details contain a server
-message. The profile read leaves event sync and its run history independent and makes no avatar request.
+upstream HTTP or network failure, a 10-second request deadline, or a response without a usable user
+profile. Error details contain a server message. The profile read leaves event sync and its run history
+independent and makes no avatar request.
 
 ### GET `/api/v1/connectors/github/avatar/{avatar_id}`
 
-Pass the profile's `avatar_id` as a positive signed 64-bit integer. The server fetches the 128-pixel
-GitHub avatar from `avatars.githubusercontent.com` without credentials when the client calls this
-endpoint. A 200 response contains raw image bytes, capped at 256 KiB, with `Content-Type` set to
+Pass the profile's `avatar_id` as a positive signed 64-bit integer written in ASCII decimal digits,
+without a sign or leading zeros. The server fetches the 128-pixel GitHub avatar from
+`avatars.githubusercontent.com` without credentials when the client calls this endpoint. A 200
+response contains raw image bytes, capped at 256 KiB, with `Content-Type` set to
 `image/png`, `image/jpeg`, `image/webp` or `image/gif`. The response has
 `Cache-Control: private, max-age=3600` and `X-Content-Type-Options: nosniff`.
 
 422 indicates an invalid `avatar_id`. 409 indicates a missing or disabled GitHub connector. 502
-indicates an upstream HTTP or network failure, unsupported media type or content encoding, or an
-empty or oversized image.
+indicates an upstream HTTP or network failure, a 5-second request deadline, unsupported media type
+or content encoding, or an empty or oversized image.

@@ -1,8 +1,4 @@
-"""Repro for review finding M1: GraphQL partial data (errors + usable data) fails the whole profile.
-
-Spec (docs/superpowers/specs/2026-12-05-native-macos-design.md, GitHub section): missing access to private
-data must not block the other sections. Remove the xfail marker once the profile degrades instead of 502.
-"""
+"""Regression test for a GraphQL profile with a forbidden contribution calendar."""
 
 import httpx
 import pytest
@@ -14,8 +10,15 @@ from statquest.core.settings import Settings
 from statquest.main import create_app
 
 
-@pytest.mark.xfail(strict=True, reason="review M1: any GraphQL `errors` entry makes the profile 502")
-def test_profile_survives_forbidden_calendar(tmp_path, respx_mock):
+@pytest.mark.parametrize(
+    ("collection", "error_path"),
+    [
+        (None, ["user", "contributionsCollection"]),
+        ({"contributionCalendar": None}, ["user", "contributionsCollection", "contributionCalendar"]),
+    ],
+    ids=["null-collection", "null-calendar"],
+)
+def test_profile_survives_forbidden_calendar(tmp_path, respx_mock, collection, error_path):
     settings = Settings(
         data_dir=tmp_path,
         demo="false",
@@ -31,11 +34,14 @@ def test_profile_survives_forbidden_calendar(tmp_path, respx_mock):
         return_value=httpx.Response(
             200,
             json={
-                "errors": [
-                    {"type": "FORBIDDEN", "path": ["user", "contributionsCollection"], "message": "x"}
-                ],
+                "errors": [{"type": "FORBIDDEN", "path": error_path, "message": "x"}],
                 "data": {
-                    "user": {"login": "tester", "name": "T", "databaseId": 5, "contributionsCollection": None}
+                    "user": {
+                        "login": "tester",
+                        "name": "T",
+                        "databaseId": 5,
+                        "contributionsCollection": collection,
+                    }
                 },
             },
         )
@@ -45,3 +51,8 @@ def test_profile_survives_forbidden_calendar(tmp_path, respx_mock):
         response = client.get("/api/v1/connectors/github/profile")
     assert response.status_code == 200
     assert response.json()["login"] == "tester"
+    assert response.json()["name"] == "T"
+    assert response.json()["avatar_id"] == 5
+    assert response.json()["partial"] is True
+    assert response.json()["total_contributions"] is None
+    assert response.json()["days"] == []

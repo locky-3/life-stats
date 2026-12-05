@@ -143,11 +143,14 @@ async def github_profile(runtime: CurrentRuntime) -> schemas.GitHubProfile:
     },
 )
 async def github_avatar(
-    avatar_id: Annotated[int, Path(gt=0, le=MAX_AVATAR_ID)], runtime: CurrentRuntime
+    avatar_id: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")], runtime: CurrentRuntime
 ) -> Response:
+    parsed_id = int(avatar_id)
+    if parsed_id > MAX_AVATAR_ID:
+        raise HTTPException(422, "Invalid GitHub avatar id")
     github_read_registration(runtime)
     try:
-        body, media_type = await get_avatar(avatar_id)
+        body, media_type = await get_avatar(parsed_id)
     except ConnectorError:
         raise HTTPException(502, "GitHub avatar is unavailable") from None
     return Response(
