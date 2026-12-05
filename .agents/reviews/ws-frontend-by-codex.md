@@ -1,44 +1,41 @@
 # Review of ws-frontend by Codex
 
-## Round 1
+## Rounds 1–2
 
-At `a2f7a85` I requested fixes for phone overflow, delayed 503 feedback, connector docs and push examples, event paging, valid YAML being blocked, and simulated upload code shipping in production. The orchestrator also required Decision 0006 history effect kinds.
+- Round 1 (`a2f7a85`) requested fixes for phone overflow, delayed 503 feedback, connector docs and push examples, event paging, valid YAML being blocked, and simulated upload code in production. The orchestrator also required Decision 0006 history effect kinds.
+- Round 2 (`d5eba25`) verified those changes and found three remaining defects. The 503 notice vanished during a poll, a valid offset-free manual entry broke mock event queries, and Unicode IDs could break cursor paging and tie ordering.
 
-## Round 2
+## Round 3
 
-Reviewed `feat/ws-frontend` at `d5eba251e19806b5e4bb6a96b4802e485290d912`. The merge-base diff contains only owned frontend paths and permitted review, report and proposal files. CONTRACTS.md, the Python contracts and schemas, and the shared TypeScript types match `main`.
+Reviewed `feat/ws-frontend` at `a8588041e224e6bec97904ca6099dcccd8904fe1`. The merge-base diff contains owned frontend paths and workstream reports, proposals and reviews. The branch leaves the contracts, Python schemas, and shared TypeScript API types untouched. I found no removed, weakened, or skipped tests in the second fix round. The only deletion in the test diff replaced an import with a larger import block.
 
 ### Checks
 
 | Check | Result |
 | --- | --- |
-| `npm ci` | Passed using the committed lockfile. npm reported deprecation and install-script notices and three dev dependency advisories. |
+| `npm ci` | Passed. npm reported deprecation and install-script notices. |
 | `npm run lint`, `npm run typecheck`, `npm run format:check` | Passed. |
-| `npm test -- --run` | 152 passed in 15 files. Node emitted experimental `localStorage` warnings. |
-| `npm run build` and standalone bundle check | Passed with mock mode off. All six production JS chunks passed the mock marker checks. Rollup's emitted module lists contained zero `src/mocks` and zero `node_modules/yaml` modules. The corresponding mock build contained both, including 68 modules from the `yaml` package. |
-| `npm run build:mock` and standalone mock bundle check | Passed with `VITE_DOCS_BASE_URL` set to a test origin. The positive control found the mock markers in the eight-chunk build. |
-| `npm run test:layout` | Passed. All eight routes fit at 360, 390, 768, 1024 and 1360 CSS px, including the connectors with run tables open. The mock Apple Health upload reached 100% and showed the import result. |
-| `gitleaks detect --no-banner --redact` | 278 commits scanned with zero leaks. |
-| `npm audit --omit=dev` | Zero production advisories. |
+| `npm test -- --run` | 172 tests passed in 15 files. Node emitted experimental `localStorage` warnings. |
+| `TZ=Europe/Warsaw` and `TZ=America/St_Johns` event cursor suite | All 29 tests passed in each timezone. |
+| `npm run build` | Passed the production bundle guard across six JS chunks. |
+| `npm run build:mock` and `npm run test:layout` | Passed the mock bundle guard across eight JS chunks. All eight routes fit at 360, 390, 768, 1024 and 1360 CSS px. The mock Apple Health upload reached 100% and displayed its import result. |
+| `gitleaks detect --no-banner --redact` | 377 commits scanned with zero leaks. |
+| `npm audit --omit=dev` | Zero production findings. The full audit reported three findings in the existing test-runner dependencies. |
 
-### Findings
+### Rechecks
 
-#### Major
+1. **503 retry and recovery.** I served the production build from an isolated export of the `main` backend on an OS-assigned loopback port. The first `/character` 503 notice appeared 118 ms after navigation with the backend detail and five-second cadence. I held the second real 503 response for 650 ms. The notice stayed visible with “Checking again now…” throughout the hold, then returned to the five-second cadence. The new production-client component test also asserts the pending state before releasing the retry and checks that a first request still shows the loader. On `/quests`, I returned the real initial 503, held its retry, then supplied a successful quest response because the engine on `main` is a stub. The quest card replaced the notice. It stayed visible, with no error or loading placeholder, during a held refresh after navigating away and back. The shared hook only substitutes an error for a data-less pending result and clears the remembered error on a successful fetch. I stopped only the backend process I launched and confirmed its shutdown.
+2. **Manual-entry normalization.** Posting the round-two offset-free example returned 201 with `2026-01-01T10:00:00Z` on both the UTC backend and mock. The mock returned the entry from its next `GET /events?source=manual&limit=1`. February 30 returned 422, inserted zero mock rows and left the event list readable. The out-of-range case below still breaks the event list.
+3. **Unicode cursor and tie ordering.** The cursor tests page across the 129-emoji tie, accept 256 Unicode code points, and reject 257 and lone surrogates. I also round-tripped a 256-code-point ID containing astral characters, private-use characters, NUL and line separators. A DuckDB query using identical timestamps and sources ordered nine sample IDs exactly like descending UTF-8 bytes, including astral/BMP ties and a NUL-containing ID. The mock compares valid strings by code point, which preserves that ordering.
 
-1. **The startup 503 notice disappears during each poll.** `frontend/src/pages/CharacterSheet.tsx:98`, `frontend/src/api/hooks.ts:63`, `frontend/src/pages/__tests__/CharacterSheet.test.tsx:143`. With the production build served by the real `main` backend (`cb3d1be`, via `uv run --locked statquest` from an isolated export), the first `/character` request returned 503 at 83 ms and the UI showed the server detail and five-second retry cadence at 94 ms. I held only the second response for 650 ms while preserving the backend's 503 body. During the pending poll the engine notice was absent and the page announced “Loading character…”. The 503 notice returned when the response arrived. With no cached data, TanStack resets the query to pending and clears the error when the refetch starts. The current component test settles the response before asserting that the notice is present, leaving the in-flight status untested. Keep the error visible during that request and test the state before releasing the retry response.
-2. **A valid manual entry can break the mock event list.** `frontend/src/mocks/handlers.ts:190`, `frontend/src/mocks/handlers.ts:232`, `frontend/src/mocks/eventCursor.ts:31`. Posting `{"kind":"mood","value":4,"ts":"2026-01-01T10:00:00"}` to `/manual-entries` on the real UTC backend returned 201 with `ts` normalized to `2026-01-01T10:00:00Z`. The mock also returned 201 but stored the timestamp verbatim. Its next `GET /events?source=manual&limit=1` threw in `eventKey` before it could return a page. Normalize supported entry timestamps at ingestion and reject invalid timestamps before inserting them.
-3. **The mock can reject a cursor it emitted for a valid event ID.** `frontend/src/mocks/eventCursor.ts:38`, `frontend/src/mocks/eventCursor.ts:79`. With a 129-emoji ID on the first row and `limit=1`, the mock returned a cursor from page one, then returned 400 when that cursor was used on page two. Python's decoder accepts the same 129-code-point ID under the 256-character contract, whereas JavaScript's `id.length` counts 258 UTF-16 units. The same UTF-16 assumption changes tie order. At identical timestamp and source, DuckDB sorts U+1F600 before U+E000 in descending order and the mock returns them in reverse. Use the backend's ID length and binary ordering semantics and test the exact IDs returned across those page boundaries.
+### Major
 
-### Other verification
+1. **An out-of-range manual timestamp still makes the mock event list unreadable.** `frontend/src/mocks/eventCursor.ts:58`, `frontend/src/mocks/eventCursor.ts:72`, `frontend/src/mocks/handlers.ts:242`, `frontend/src/mocks/handlers.ts:192`. Post `{"kind":"mood","value":4,"ts":253402300800000}` to `/manual-entries`. The real backend returns 422 because Unix timestamps cannot resolve to a year after 9999. The mock returns 201 and inserts `+010000-01-01T00:00.00.000Z` because the range check uses JavaScript's wider `Date` range and the formatter slices fixed-width fields. The next `GET /events?source=manual&limit=1` throws while computing sort keys, so the Connectors page loses access to all its recent manual entries for that mock session. The mock also stores a year-zero ISO timestamp that the backend rejects. Validate the normalized UTC range for both `ts` and `end_ts` before insertion and cover the rejected requests and subsequent successful event query in a regression test.
 
-- Connector links resolve against the exact repository's default docs base. All nine targets exist in `main`. I exercised the `VITE_DOCS_BASE_URL` override with a base path and confirmed it resolves the Manual and Apple Health docs beneath that path. The generated examples were accepted by the real Manual and Apple Health handlers in the `main` export, which includes the Apple Health implementation from `feat/ws-connectors-b`. The example bodies produced one mood event and one steps event, respectively. Manual also succeeded through the real authenticated push endpoint.
-- The mock paging tests assert exact identities over multiple page sizes, exclusive `before` across equivalent offsets, microseconds, ties on source and ID, and stability after a newer insertion. The scenarios above extend that coverage to actual entry ingestion and the full event ID range.
-- The Rules component test sends the exact quoted-version YAML to both `POST /rules/validate` and `PUT /rules`. It asserts successful validation and persistence in the mock server. Tab-indented YAML reaches the server and its reported line appears in the editor. The `main` engine stub limited the live backend check to its unavailable response.
-- Decision 0006 is implemented in the mock history and timeline. The test uses effects absent from today's active list, verifies both kinds and checks their accessible labels. The fixture test requires one kind per effect ID.
-- Decision 0004 explicitly calls for `current + (active_today ? 1 : 0)`. Section 7.1 item 4 gives `current` through yesterday and reports separately whether the requested day qualifies, so the display counts the requested day exactly once. The test covers both states. Decision 0011's zero next-level cost displays “Max level” and suppresses the level-1001 target. Native history radios respond to arrow keys and manual entry rejects the Warsaw spring-forward gap.
-- Reviewed the changed assertions and ran all six page suites. The old length-only paging test has stronger identity coverage, the mock progress test moved alongside the mock uploader with XHR tested independently, and obsolete client-side YAML validation assertions were replaced with request and error-display assertions. No tests were skipped or weakened. The review found no new raw HTML sink, secret input, runtime CDN load or external font request.
+### Minor suggestions
+
+- The backend also accepts numeric strings such as `"1767261600"` and `_` between the date and time. The mock returns 422 for these spellings. Consider covering those forms if the mock is used to test raw API payloads. The app form sends offset ISO strings.
+- Update the existing Vitest dependencies separately. The production-only audit returned zero findings.
 
 VERDICT: REQUEST_CHANGES
-1. Keep the engine 503 notice and an accurate retry status visible during the first in-flight poll, with a production-client test that holds the response pending.
-2. Normalize valid manual-entry timestamps before storing them in the mock and reject invalid timestamps without breaking subsequent event queries.
-3. Make the mock event cursor round-trip every valid ID and match DuckDB's tie ordering for Unicode IDs.
+1. Reject out-of-range manual-entry timestamps with 422 before storing them. Test both start and end timestamps and confirm that the next mock `GET /events` still returns 200 with the prior entries.
