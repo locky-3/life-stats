@@ -15,6 +15,7 @@ from statquest.contracts import (
     Event,
     PayloadError,
     PushPayload,
+    is_valid_kind,
 )
 
 
@@ -80,20 +81,24 @@ class WebhookConnector(Connector):
                 raise PayloadError(f"{field} must be finite") from None
             raise PayloadError(f"missing or invalid {field}") from None
 
+        if not is_valid_kind(item.kind):
+            raise PayloadError("unknown metric kind")
         metric = METRIC_KINDS.get(item.kind)
         unit = item.unit if item.unit is not None else (metric.unit if metric else None)
         if not unit:
             raise PayloadError("unit is required")
+        ts = _localize(item.ts, timezone) if item.ts else now
+        end_ts = _localize(item.end_ts, timezone) if item.end_ts else None
         event_id = item.id
         if event_id is None:
+            # Keep existing IDs for clients that already send explicit timestamps.
+            resolved = entry if item.ts is not None else entry | {"ts": ts.isoformat()}
             try:
-                canonical = json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                canonical = json.dumps(resolved, sort_keys=True, separators=(",", ":"), allow_nan=False)
             except (ValueError, OverflowError, RecursionError):
                 raise PayloadError("invalid JSON event values") from None
             event_id = sha256(canonical.encode()).hexdigest()
 
-        ts = _localize(item.ts, timezone) if item.ts else now
-        end_ts = _localize(item.end_ts, timezone) if item.end_ts else None
         try:
             return Event(
                 source=self.id,
@@ -110,7 +115,7 @@ class WebhookConnector(Connector):
                 raise PayloadError(f"{metric.id} requires unit {metric.unit!r}") from None
             if end_ts is not None and end_ts < ts:
                 raise PayloadError("end_ts must be >= ts") from None
-            raise PayloadError("unknown metric kind or invalid measurement") from None
+            raise PayloadError("invalid measurement") from None
 
 
 def _localize(value: datetime, timezone: ZoneInfo) -> datetime:

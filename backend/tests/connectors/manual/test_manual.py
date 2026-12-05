@@ -51,6 +51,16 @@ async def test_custom_unit_and_local_times() -> None:
 
 
 @pytest.mark.parametrize(
+    ("timestamp", "offset"),
+    [("2026-03-29T02:30:00", "+01:00"), ("2026-10-25T02:30:00", "+02:00")],
+)
+async def test_manual_local_timestamp_at_dst_transition(timestamp: str, offset: str) -> None:
+    connector = CONNECTOR(ConnectorSettings({}, timezone="Europe/Warsaw"))
+    [event] = await connector.handle_push(payload(kind="mood", value=4, ts=timestamp))
+    assert event.ts.isoformat() == timestamp + offset
+
+
+@pytest.mark.parametrize(
     ("body", "message"),
     [
         (payload(kind="steps", value=1, unit="private-value"), "requires unit 'count'"),

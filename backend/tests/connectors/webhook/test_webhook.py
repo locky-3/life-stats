@@ -43,19 +43,27 @@ async def test_webhook_batches_with_explicit_ids_and_local_times() -> None:
     assert event2.unit == "sets"
 
 
-async def test_webhook_hashes_canonical_input_before_defaults() -> None:
+async def test_webhook_hashes_canonical_input_with_effective_timestamp() -> None:
     connector = CONNECTOR(ConnectorSettings({}))
     with time_machine.travel("2026-01-01T10:00:00Z", tick=False):
         [first] = await connector.handle_push(
             payload({"value": 12, "attributes": {"z": 1, "a": True}, "kind": "steps"})
         )
+    canonical = b'{"attributes":{"a":true,"z":1},"kind":"steps","ts":"2026-01-01T10:00:00+00:00","value":12}'
     with time_machine.travel("2026-01-01T11:00:00Z", tick=False):
         [second] = await connector.handle_push(
-            payload({"kind": "steps", "attributes": {"a": True, "z": 1}, "value": 12})
+            payload(
+                {"kind": "steps", "attributes": {"a": True, "z": 1}, "value": 12, "ts": first.ts.isoformat()}
+            )
         )
-    canonical = b'{"attributes":{"a":true,"z":1},"kind":"steps","value":12}'
     assert first.source_event_id == second.source_event_id == hashlib.sha256(canonical).hexdigest()
     assert first.ts.isoformat() == "2026-01-01T10:00:00+00:00"
+
+
+async def test_ambiguous_webhook_local_time_uses_first_occurrence() -> None:
+    connector = CONNECTOR(ConnectorSettings({}, timezone="Europe/Warsaw"))
+    [event] = await connector.handle_push(payload({"kind": "mood", "value": 4, "ts": "2026-10-25T02:30"}))
+    assert event.ts.isoformat() == "2026-10-25T02:30:00+02:00"
 
 
 @pytest.mark.parametrize(
