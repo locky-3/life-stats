@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { useCharacter, useDailyMetrics, useHistory, useMetricKinds } from "../api/hooks";
+import { useCharacter, useDailyMetrics, useHistory, useMetricKinds, queryErrorProps } from "../api/hooks";
 import type { DailyMetric, HistoryDay, StatValue } from "../api/types";
 import { HistoryIcon } from "../components/Icons";
 import { Panel } from "../components/Panel";
@@ -277,7 +277,7 @@ function MetricsExplorer({ start, end }: { start: string; end: string }) {
       {metrics.isPending ? (
         <LoadingPanel rows={2} />
       ) : metrics.isError ? (
-        <ErrorPanel error={metrics.error} onRetry={() => void metrics.refetch()} />
+        <ErrorPanel {...queryErrorProps(metrics)} />
       ) : rows.length === 0 ? (
         <EmptyState title={`No ${humanizeKind(kind)} data in this range`}>
           Connect a source or log it manually on the Connectors page.
@@ -356,9 +356,9 @@ export default function HistoryPage() {
         {history.isPending || character.isPending ? (
           <LoadingPanel label="Loading history…" />
         ) : history.isError ? (
-          <ErrorPanel error={history.error} onRetry={() => void history.refetch()} />
+          <ErrorPanel {...queryErrorProps(history)} />
         ) : character.isError ? (
-          <ErrorPanel error={character.error} onRetry={() => void character.refetch()} />
+          <ErrorPanel {...queryErrorProps(character)} />
         ) : days.length === 0 ? (
           <EmptyState title="No history in this range" />
         ) : (
@@ -376,7 +376,7 @@ export default function HistoryPage() {
         {history.isPending ? (
           <LoadingPanel rows={2} />
         ) : history.isError ? (
-          <ErrorPanel error={history.error} />
+          <ErrorPanel {...queryErrorProps(history)} />
         ) : days.length === 0 ? (
           <EmptyState title="No XP in this range" />
         ) : (

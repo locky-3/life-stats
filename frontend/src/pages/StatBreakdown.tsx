@@ -1,5 +1,5 @@
 import { Link, useParams } from "react-router";
-import { useBreakdown, useCharacter, useHistory } from "../api/hooks";
+import { useBreakdown, useCharacter, useHistory, queryErrorProps } from "../api/hooks";
 import { ApiError } from "../api/client";
 import type { StatInput } from "../api/types";
 import { DeltaBadge, ModifierChip, Sparkline, StatGlyph } from "../components/game";
@@ -82,7 +82,7 @@ export function StatBreakdownPage() {
       <div>
         {back}
         <ErrorPanel
-          error={breakdown.error}
+          {...queryErrorProps(breakdown)}
           title={notFound ? `There is no stat called “${statId}”` : undefined}
           onRetry={notFound ? undefined : () => void breakdown.refetch()}
         />
@@ -260,7 +260,7 @@ export function StatBreakdownPage() {
           {history.isPending ? (
             <LoadingPanel rows={2} />
           ) : history.isError ? (
-            <ErrorPanel error={history.error} onRetry={() => void history.refetch()} />
+            <ErrorPanel {...queryErrorProps(history)} />
           ) : series.length === 0 ? (
             <EmptyState title="No history yet" />
           ) : (

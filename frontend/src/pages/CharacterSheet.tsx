@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { useAchievements, useCharacter, useQuests } from "../api/hooks";
+import { useAchievements, useCharacter, useQuests, queryErrorProps } from "../api/hooks";
 import type { Character } from "../api/types";
 import { AchievementCard } from "../components/AchievementCard";
 import { EffectCard, LevelBadge, StatCard, XpBar } from "../components/game";
@@ -108,8 +108,7 @@ export function CharacterSheetPage() {
       </div>
     );
   }
-  if (character.isError)
-    return <ErrorPanel error={character.error} onRetry={() => void character.refetch()} />;
+  if (character.isError) return <ErrorPanel {...queryErrorProps(character)} />;
   const c = character.data;
   const colorOf = (statId: string | null) => c.stats.find((s) => s.id === statId)?.color ?? null;
   const recent = (achievements.data ?? [])
@@ -168,7 +167,7 @@ export function CharacterSheetPage() {
           {quests.isPending ? (
             <LoadingPanel rows={2} />
           ) : quests.isError ? (
-            <ErrorPanel error={quests.error} onRetry={() => void quests.refetch()} />
+            <ErrorPanel {...queryErrorProps(quests)} />
           ) : openQuests.length === 0 ? (
             <EmptyState title="No quests today">Rest day. Or add quests in the rules.</EmptyState>
           ) : (
@@ -195,7 +194,7 @@ export function CharacterSheetPage() {
           {achievements.isPending ? (
             <LoadingPanel rows={2} />
           ) : achievements.isError ? (
-            <ErrorPanel error={achievements.error} onRetry={() => void achievements.refetch()} />
+            <ErrorPanel {...queryErrorProps(achievements)} />
           ) : recent.length === 0 ? (
             <EmptyState title="No achievements yet">Your first one is closer than you think.</EmptyState>
           ) : (

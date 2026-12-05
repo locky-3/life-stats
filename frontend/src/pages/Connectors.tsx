@@ -1,6 +1,12 @@
 import { useMutation } from "@tanstack/react-query";
 import { api, errorMessage } from "../api/client";
-import { useConnectors, useDeleteManualEntry, useInvalidateGame, useManualEvents } from "../api/hooks";
+import {
+  useConnectors,
+  useDeleteManualEntry,
+  useInvalidateGame,
+  useManualEvents,
+  queryErrorProps,
+} from "../api/hooks";
 import { ConnectorCard } from "../components/ConnectorCard";
 import { PlugIcon, RefreshIcon, TrashIcon } from "../components/Icons";
 import { ManualEntryForm } from "../components/ManualEntryForm";
@@ -12,7 +18,7 @@ function RecentManualEntries() {
   const events = useManualEvents();
   const del = useDeleteManualEntry();
   if (events.isPending) return <p className="text-sm text-muted">Loading recent entries…</p>;
-  if (events.isError) return <ErrorPanel error={events.error} onRetry={() => void events.refetch()} />;
+  if (events.isError) return <ErrorPanel {...queryErrorProps(events)} />;
   if (events.data.items.length === 0) return <EmptyState title="No manual entries yet" />;
   return (
     <ul className="space-y-1.5" data-testid="manual-entries">
@@ -113,7 +119,7 @@ export function ConnectorsPage() {
         {connectors.isPending ? (
           <LoadingPanel label="Loading connectors…" rows={4} />
         ) : connectors.isError ? (
-          <ErrorPanel error={connectors.error} onRetry={() => void connectors.refetch()} />
+          <ErrorPanel {...queryErrorProps(connectors)} />
         ) : sorted.length === 0 ? (
           <EmptyState icon={<PlugIcon />} title="No connectors installed" />
         ) : (

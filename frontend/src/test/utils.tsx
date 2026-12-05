@@ -5,8 +5,9 @@ import { MemoryRouter } from "react-router";
 import { AppRoutes } from "../App";
 import { createQueryClient } from "../api/hooks";
 
+/** Renders with the production query client (same retry and 503 polling policy as the app). */
 export function renderRoute(path: string) {
-  const client = createQueryClient({ retry: false });
+  const client = createQueryClient();
   return {
     client,
     ...render(
@@ -20,6 +21,6 @@ export function renderRoute(path: string) {
 }
 
 export function renderWithClient(ui: ReactElement) {
-  const client = createQueryClient({ retry: false });
+  const client = createQueryClient();
   return { client, ...render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>) };
 }

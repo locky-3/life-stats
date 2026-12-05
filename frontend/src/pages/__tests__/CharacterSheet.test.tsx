@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { renderRoute } from "../../test/utils";
@@ -72,14 +72,49 @@ describe("Character sheet (/)", () => {
     expect(screen.queryByTestId("demo-badge")).not.toBeInTheDocument();
   });
 
-  it("explains a 503 while the engine is not ready", async () => {
-    server.use(
-      http.get("*/api/v1/character", () =>
-        HttpResponse.json({ detail: "Engine not ready", errors: [] }, { status: 503 }),
-      ),
-    );
-    renderRoute("/");
-    expect(await screen.findByTestId("engine-not-ready")).toHaveTextContent(/still forging your character/i);
+  describe("engine unavailable (503) with the production retry policy", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("shows the server's 503 at once, keeps polling and recovers on its own", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let calls = 0;
+      let ready = false;
+      server.use(
+        http.get("*/api/v1/character", () => {
+          calls++;
+          if (ready) return undefined; // fall through to the fixture handler
+          // The exact body the real backend returns while the engine is unavailable.
+          return HttpResponse.json({ detail: "The game engine is unavailable", errors: [] }, { status: 503 });
+        }),
+      );
+      renderRoute("/");
+      // Prompt: the first 503 is on screen without waiting for any retry (findBy gives up after 1 s).
+      const panel = await screen.findByTestId("engine-not-ready");
+      expect(panel).toHaveTextContent("The game engine is unavailable");
+      expect(calls).toBe(1);
+      await waitFor(() =>
+        expect(screen.getByTestId("engine-retry-status")).toHaveTextContent(
+          "Retrying automatically every 5 s.",
+        ),
+      );
+
+      // The background poll really happens on that schedule, and the notice stays up meanwhile.
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await waitFor(() => expect(calls).toBe(2));
+      expect(screen.getByTestId("engine-not-ready")).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByTestId("engine-retry-status")).toHaveTextContent(/every 5 s/));
+
+      ready = true;
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(await screen.findByTestId("character-name")).toHaveTextContent("Wren");
+      expect(screen.queryByTestId("engine-not-ready")).not.toBeInTheDocument();
+      // No more polling once the engine answers.
+      const settled = calls;
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(calls).toBe(settled);
+    });
   });
 
   it("shows a generic error with retry for other failures", async () => {

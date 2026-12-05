@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, errorMessage } from "../api/client";
-import { queryKeys, useInvalidateGame, useRules } from "../api/hooks";
+import { queryKeys, useInvalidateGame, useRules, queryErrorProps } from "../api/hooks";
 import type { RulesValidation } from "../api/types";
 import { CheckIcon, RefreshIcon, ScrollIcon } from "../components/Icons";
 import { ErrorPanel, LoadingPanel } from "../components/QueryState";
@@ -93,7 +93,7 @@ export default function RulesPage() {
   };
 
   if (rules.isPending) return <LoadingPanel label="Loading rules…" rows={8} />;
-  if (rules.isError) return <ErrorPanel error={rules.error} onRetry={() => void rules.refetch()} />;
+  if (rules.isError) return <ErrorPanel {...queryErrorProps(rules)} />;
 
   const busy = validate.isPending || save.isPending;
   const errors = feedback.kind === "invalid" ? feedback.errors : [];

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router";
-import { useAchievements, useCharacter, useQuests } from "../api/hooks";
+import { useAchievements, useCharacter, useQuests, queryErrorProps } from "../api/hooks";
 import { AchievementCard } from "../components/AchievementCard";
 import { QuestIcon, StarIcon } from "../components/Icons";
 import { Panel } from "../components/Panel";
@@ -54,7 +54,7 @@ export function QuestsPage() {
         {quests.isPending ? (
           <LoadingPanel label="Loading quests…" />
         ) : quests.isError ? (
-          <ErrorPanel error={quests.error} onRetry={() => void quests.refetch()} />
+          <ErrorPanel {...queryErrorProps(quests)} />
         ) : list.length === 0 ? (
           <EmptyState icon={<QuestIcon />} title="No quests today">
             Add daily quests to <code className="font-mono">rules.yaml</code>.
@@ -121,7 +121,7 @@ export function QuestsPage() {
         {achievements.isPending ? (
           <LoadingPanel label="Loading achievements…" />
         ) : achievements.isError ? (
-          <ErrorPanel error={achievements.error} onRetry={() => void achievements.refetch()} />
+          <ErrorPanel {...queryErrorProps(achievements)} />
         ) : shown.length === 0 ? (
           <EmptyState
             icon={<StarIcon />}

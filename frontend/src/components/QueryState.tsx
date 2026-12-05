@@ -20,14 +20,26 @@ export function LoadingPanel({ label = "Loading…", rows = 3 }: { label?: strin
   );
 }
 
+function retryStatus(checking: boolean, retryInMs: number | false | undefined): string {
+  if (checking) return "Checking again now…";
+  if (retryInMs) return `Retrying automatically every ${Math.round(retryInMs / 1000)} s.`;
+  return "Use “Try again” once the server is ready.";
+}
+
 export function ErrorPanel({
   error,
   onRetry,
   title,
+  checking = false,
+  retryInMs,
 }: {
   error: unknown;
   onRetry?: () => void;
   title?: string;
+  /** A request for this data is in flight (e.g. a background retry). */
+  checking?: boolean;
+  /** Interval of the automatic background retry, or false when none is scheduled. */
+  retryInMs?: number | false;
 }) {
   const notReady = error instanceof ApiError && error.isNotReady;
   const network = error instanceof ApiError && error.isNetworkError;
@@ -46,16 +58,24 @@ export function ErrorPanel({
           <h2 className="text-lg font-semibold text-ink">
             {title ??
               (notReady
-                ? "The engine is still forging your character"
+                ? "The game engine isn't ready"
                 : network
                   ? "Can't reach the server"
                   : "Something went wrong")}
           </h2>
-          <p className="mt-1 text-sm text-ink-soft">
-            {notReady
-              ? "Statquest is crunching your data for the first time. This usually takes a few seconds; the page will retry on its own."
-              : errorMessage(error)}
-          </p>
+          {notReady ? (
+            <>
+              <p className="mt-1 text-sm text-ink-soft">
+                The server says: “{errorMessage(error)}”. Right after the first start Statquest is still
+                crunching your data; if this persists, check the server logs.
+              </p>
+              <p className="mt-1 text-sm text-gold" aria-live="polite" data-testid="engine-retry-status">
+                {retryStatus(checking, retryInMs)}
+              </p>
+            </>
+          ) : (
+            <p className="mt-1 text-sm text-ink-soft">{errorMessage(error)}</p>
+          )}
           {extra.length > 0 ? (
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-soft">
               {extra.map((e) => (
@@ -65,7 +85,7 @@ export function ErrorPanel({
           ) : null}
           {onRetry ? (
             <button type="button" className="btn btn-ghost btn-sm mt-3" onClick={onRetry}>
-              <RefreshIcon /> Try again
+              <RefreshIcon className={checking ? "animate-spin" : ""} /> Try again
             </button>
           ) : null}
         </div>

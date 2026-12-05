@@ -145,9 +145,8 @@ describe("request", () => {
 });
 
 describe("shouldRetry", () => {
-  it("retries 503 patiently, network once, never other errors", () => {
-    expect(shouldRetry(5, new ApiError(503, { detail: "", errors: [] }))).toBe(true);
-    expect(shouldRetry(20, new ApiError(503, { detail: "", errors: [] }))).toBe(false);
+  it("leaves 503 to background polling, retries network once, never other errors", () => {
+    expect(shouldRetry(0, new ApiError(503, { detail: "", errors: [] }))).toBe(false);
     expect(shouldRetry(0, new ApiError(0, { detail: "", errors: [] }))).toBe(true);
     expect(shouldRetry(1, new ApiError(0, { detail: "", errors: [] }))).toBe(false);
     expect(shouldRetry(0, new ApiError(404, { detail: "", errors: [] }))).toBe(false);
