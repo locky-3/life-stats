@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { renderRoute } from "../../test/utils";
+import { server } from "../../test/server";
+
+describe("History (/history)", () => {
+  it("renders the stats chart, the effects timeline and the XP chart for 30 days by default", async () => {
+    renderRoute("/history");
+    const chart = await screen.findByTestId("history-chart");
+    expect(chart).toHaveAttribute("aria-label", expect.stringMatching(/Strength \d+ → \d+/));
+    expect(screen.getByRole("radio", { name: "30 days" })).toBeChecked();
+    // One line per stat, drawn in the stat's API colour.
+    const lines = chart.querySelectorAll(".recharts-line-curve");
+    expect(lines).toHaveLength(5);
+    expect([...lines].map((l) => l.getAttribute("stroke"))).toContain("#ef4444");
+    const timeline = screen.getByTestId("effects-timeline");
+    expect(within(timeline).getByText("Sleep Deprived")).toBeInTheDocument();
+    expect(screen.getByTestId("xp-chart")).toHaveAttribute(
+      "aria-label",
+      expect.stringMatching(/XP gained per day/),
+    );
+  });
+
+  it("colours effect days from HistoryDay.buff_kinds (decision 0006)", async () => {
+    const day = (d: string, buffs: string[], kinds: Record<string, "buff" | "debuff">) => ({
+      day: d,
+      level: 5,
+      total_xp: 1000,
+      xp_gained: 50,
+      stats: { STR: 50, VIT: 50, INT: 50, FOCUS: 50, ENV: 50 },
+      buffs,
+      buff_kinds: kinds,
+    });
+    server.use(
+      http.get("*/api/v1/history", () =>
+        HttpResponse.json([
+          day("2026-12-03", ["old_curse"], { old_curse: "debuff" }),
+          day("2026-12-04", ["old_curse", "lucky_streak"], { old_curse: "debuff", lucky_streak: "buff" }),
+          day("2026-12-05", [], {}),
+        ]),
+      ),
+    );
+    renderRoute("/history");
+    const timeline = await screen.findByTestId("effects-timeline");
+    // Neither effect is active today, so the kind can only come from buff_kinds.
+    const curse = within(timeline).getByTestId("effect-row-old_curse");
+    expect(curse).toHaveAttribute("data-kind", "debuff");
+    expect(within(curse).getByRole("img")).toHaveAccessibleName("Debuff Old curse: active on 2 of 3 days");
+    const cells = within(curse).getByRole("img").querySelectorAll("span");
+    expect([...cells].map((c) => c.dataset.kind ?? null)).toEqual(["debuff", "debuff", null]);
+    expect((cells[0] as HTMLElement).style.background).toBe("var(--color-debuff)");
+    const luck = within(timeline).getByTestId("effect-row-lucky_streak");
+    expect(luck).toHaveAttribute("data-kind", "buff");
+    const luckCell = within(luck).getByRole("img").querySelector<HTMLElement>("span[data-kind=buff]");
+    expect(luckCell?.style.background).toBe("var(--color-buff)");
+    // Buffs are listed before debuffs.
+    const rows = within(timeline).getAllByTestId(/^effect-row-/);
+    expect(rows.map((r) => r.dataset.testid)).toEqual(["effect-row-lucky_streak", "effect-row-old_curse"]);
+  });
+
+  it("requests a different range when the range picker changes", async () => {
+    const seen: Array<{ start: string | null; end: string | null }> = [];
+    server.events.on("request:start", ({ request }) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/history")) {
+        seen.push({ start: url.searchParams.get("start"), end: url.searchParams.get("end") });
+      }
+    });
+    renderRoute("/history");
+    await screen.findByTestId("history-chart");
+    await userEvent.click(screen.getByRole("radio", { name: "1 year" }));
+    await waitFor(() =>
+      expect(seen.some((s) => s.start === "2025-12-06" && s.end === "2026-12-05")).toBe(true),
+    );
+    expect(screen.getByRole("radio", { name: "1 year" })).toBeChecked();
+    server.events.removeAllListeners();
+  });
+
+  it("moves the range selection with the arrow keys (native radio group)", async () => {
+    renderRoute("/history");
+    await screen.findByTestId("history-chart");
+    const thirty = screen.getByRole("radio", { name: "30 days" });
+    thirty.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByRole("radio", { name: "90 days" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "90 days" })).toHaveFocus();
+    expect(screen.getByRole("group", { name: "Time range" })).toBeInTheDocument();
+  });
+
+  it("explores daily metrics for a chosen kind", async () => {
+    renderRoute("/history");
+    expect(await screen.findByText("Average")).toBeInTheDocument();
+    await userEvent.selectOptions(await screen.findByTestId("metric-kind-select"), "sleep");
+    expect(await screen.findByRole("img", { name: /^Sleep sum per day/ })).toBeInTheDocument();
+  });
+
+  it("shows an empty state when a metric has no data", async () => {
+    server.use(http.get("*/api/v1/metrics/daily", () => HttpResponse.json([])));
+    renderRoute("/history");
+    expect(await screen.findByText("No Steps data in this range")).toBeInTheDocument();
+  });
+
+  it("shows the error when history fails", async () => {
+    server.use(
+      http.get("*/api/v1/history", () =>
+        HttpResponse.json({ detail: "History range is limited to 366 days", errors: [] }, { status: 422 }),
+      ),
+    );
+    renderRoute("/history");
+    expect((await screen.findAllByText("History range is limited to 366 days")).length).toBeGreaterThan(0);
+  });
+});
