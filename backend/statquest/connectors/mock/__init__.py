@@ -1,5 +1,6 @@
 """A deterministic demo history with a local daily rhythm."""
 
+import contextlib
 from datetime import UTC, date, datetime, time, timedelta
 from math import cos, pi
 from random import Random
@@ -29,16 +30,23 @@ def _midnight(day: date, zone: ZoneInfo) -> datetime:
     return datetime.combine(day, time(), tzinfo=zone).astimezone(UTC)
 
 
-def _day_events(day: date, zone: ZoneInfo) -> list[Event]:
+def _occasional_day(ordinal: int, pattern: str, chance: float) -> bool:
+    rng = Random(f"{pattern}:{ordinal}")  # noqa: S311
+    previous = Random(f"{pattern}:{ordinal - 1}")  # noqa: S311
+    return rng.random() < chance or (previous.random() < chance and rng.random() < 0.4)
+
+
+def _day_events(day: date, zone: ZoneInfo, today: date, fitness_peak: date) -> list[Event]:
     ordinal = day.toordinal()
     # Local, seeded randomness keeps the same readings across pulls.
     rng = Random(ordinal)  # noqa: S311
     weekday = day.weekday()
     weekend = weekday >= 5
-    short_night = ordinal % 3 == 0
-    great_day = ordinal % 6 == 4
+    short_night = _occasional_day(ordinal, "short-night", 0.10)
+    great_day = not short_night and _occasional_day(ordinal, "great-day", 0.11)
     sick = ordinal % 31 in {8, 9} and not great_day
-    fitness = (ordinal % 110) / 109
+    progress = max(0, min(1, 1 - (fitness_peak - day).days / 89))
+    fitness = (1 - cos(pi * progress)) / 2
     coding_streak = ordinal % 28 in range(10, 17)
     repo = _REPOS[(ordinal // 7) % len(_REPOS)]
     events: list[Event] = []
@@ -53,11 +61,12 @@ def _day_events(day: date, zone: ZoneInfo) -> list[Event]:
         *,
         end: datetime | None = None,
         attributes: dict[str, AttributeValue] | None = None,
+        identifier: str | None = None,
     ) -> None:
         events.append(
             Event(
                 source="mock",
-                source_event_id=f"{day}:{kind}:{ts:%Y%m%dT%H%MZ}",
+                source_event_id=identifier or f"{day}:{kind}:{ts:%Y%m%dT%H%MZ}",
                 kind=kind,
                 ts=ts,
                 end_ts=end,
@@ -67,17 +76,25 @@ def _day_events(day: date, zone: ZoneInfo) -> list[Event]:
             )
         )
 
-    minutes = rng.randint(310, 345) if short_night else rng.randint(420, 465)
+    short_minutes = rng.randint(310, 345)
+    minutes = short_minutes if short_night else rng.randint(420, 465)
     if great_day:
         minutes = 505
     bedtime = datetime.combine(
         day - timedelta(days=1), time(22 if minutes >= 420 else 23, rng.randint(10, 40)), tzinfo=zone
     ).astimezone(UTC)
-    add("sleep", bedtime, minutes, end=bedtime + timedelta(minutes=minutes))
+    midnight = _midnight(day, zone)
+    wake = bedtime + timedelta(minutes=minutes)
+    if day == today:
+        # Show today's short sleep from midnight. The next day's pull restores
+        # the historical session under the same ID.
+        minutes = short_minutes
+        wake = midnight
+        bedtime = wake - timedelta(minutes=minutes)
+    add("sleep", bedtime, minutes, end=wake, identifier=f"{day}:sleep")
     add("resting_hr", at(8), round(65 - 9 * fitness + 5 * short_night + 8 * sick + rng.gauss(0, 2)))
     add("hrv", at(8), round(40 + 24 * fitness - 14 * short_night - 12 * sick + rng.gauss(0, 3)))
 
-    midnight = _midnight(day, zone)
     day_minutes = int((_midnight(day + timedelta(days=1), zone) - midnight).total_seconds() / 60)
     steps = 0
     for offset in range(0, day_minutes, 15):
@@ -101,8 +118,11 @@ def _day_events(day: date, zone: ZoneInfo) -> list[Event]:
             steps += count
             add("steps", stamp, count)
 
-    if great_day or (weekday in {1, 3, 5} and not sick and not short_night):
-        workout_min = 52 if great_day else round(28 + 20 * fitness + rng.randint(-4, 4))
+    workout_min = 52 if great_day else round(28 + 20 * fitness + rng.randint(-4, 4))
+    yesterday = day == today - timedelta(days=1)
+    if yesterday or great_day or (weekday in {1, 3, 5} and not sick and not short_night):
+        if yesterday:
+            workout_min = max(30, workout_min)
         start = at(16 if weekend else 18, 30)
         add(
             "workout",
@@ -160,15 +180,24 @@ class MockConnector(Connector):
     async def pull(self, since: datetime | None, state: dict[str, Any]) -> PullResult:
         now = datetime.now(UTC)
         today = now.astimezone(self._zone).date()
-        start = today - timedelta(days=89) if since is None else today
+        earliest = today - timedelta(days=89)
+        start = earliest
+        if since is not None:
+            start = max(earliest, min(today, since.astimezone(self._zone).date()))
+        # Anchor the arc at the first pull to keep regenerated readings stable.
+        fitness_peak = today
+        stored_peak = state.get("fitness_peak")
+        if isinstance(stored_peak, str):
+            with contextlib.suppress(ValueError):
+                fitness_peak = min(date.fromisoformat(stored_peak), today)
         cutoff = now - timedelta(days=90)
         events = [
             event
             for offset in range((today - start).days + 1)
-            for event in _day_events(start + timedelta(days=offset), self._zone)
+            for event in _day_events(start + timedelta(days=offset), self._zone, today, fitness_peak)
             if cutoff <= event.ts and (event.end_ts or event.ts) <= now
         ]
-        return PullResult(events)
+        return PullResult(events, {"fitness_peak": fitness_peak.isoformat()})
 
 
 CONNECTOR = MockConnector
