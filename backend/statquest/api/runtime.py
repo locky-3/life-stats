@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, cast
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException
 
 from statquest.api.schemas import ErrorResponse
@@ -17,6 +18,9 @@ from statquest.core.game import GameRuntime, GameUnavailable
 from statquest.core.ingestion import Ingestion, IngestionError
 from statquest.core.registry import Registry
 from statquest.core.settings import Settings
+
+API_PREFIX = "/api/v1"
+WEBHOOK_PATH = re.compile(rf"{API_PREFIX}/connectors/[^/]+/push/?")
 
 
 @dataclass(slots=True)
@@ -48,6 +52,33 @@ def error_response(
         errors = [runtime.registry.redact(error) for error in errors or []]
     body = ErrorResponse(detail=detail, errors=errors or [])
     return JSONResponse(body.model_dump(), status_code=status, headers=headers)
+
+
+def install_origin_guard(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def guard(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        path = request.scope["path"]
+        root = request.scope.get("root_path", "").rstrip("/")
+        if root and path.startswith(root + "/"):
+            path = path[len(root) :]
+        if (
+            request.method in {"POST", "PUT", "DELETE"}
+            and (path == API_PREFIX or path.startswith(API_PREFIX + "/"))
+            and not (request.method == "POST" and WEBHOOK_PATH.fullmatch(path))
+        ):
+            host = request.headers.get("host", "").lower()
+            origins = request.headers.getlist("origin")
+            fetch_sites = request.headers.getlist("sec-fetch-site")
+            if any(site.strip().lower() in {"cross-site", "same-site"} for site in fetch_sites) or (
+                origins
+                and (
+                    len(origins) != 1
+                    or not host
+                    or origins[0].lower() not in {f"http://{host}", f"https://{host}"}
+                )
+            ):
+                return error_response(request, 403, "Cross-site API requests are forbidden")
+        return await call_next(request)
 
 
 def install_error_handlers(app: FastAPI) -> None:

@@ -55,6 +55,7 @@ class GameRuntime:
         self.last_recompute_at: datetime | None = None
 
     def recompute(self) -> RecomputeResult:
+        # Callers enter here with no DuckDB connection open in this thread. dbt opens its own.
         result = self.service.recompute()
         if result.ok:
             self._mark_recompute(result.finished_at)

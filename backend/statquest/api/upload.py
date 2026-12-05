@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from typing import IO
 
@@ -18,6 +18,7 @@ from statquest.contracts import PushPayload
 
 MIB = 1024 * 1024
 MAX_MULTIPART_OVERHEAD = 64 * 1024
+MAX_FILENAME_LENGTH = 255
 
 
 def payload_headers(request: Request) -> dict[str, str]:
@@ -74,7 +75,16 @@ class UploadPart:
         filename = options.get(b"filename")
         if disposition != b"form-data" or options.get(b"name") != b"file" or not filename:
             raise HTTPException(400, "Expected a multipart file field named file")
-        self.filename = filename.decode("utf-8", errors="replace")
+        name = filename.decode("utf-8", errors="replace").replace("\\", "/").rsplit("/", 1)[-1]
+        if not name or name in {".", ".."} or "\0" in name:
+            raise HTTPException(400, "Invalid upload filename")
+        if len(name) > MAX_FILENAME_LENGTH:
+            suffix = PurePosixPath(name).suffix
+            # Keep the extension when possible so connectors can identify the upload format.
+            if len(suffix) >= MAX_FILENAME_LENGTH:
+                suffix = ""
+            name = name[: MAX_FILENAME_LENGTH - len(suffix)] + suffix
+        self.filename = name
 
     def write_file(self, data: bytes, start: int, end: int) -> None:
         self.size += end - start

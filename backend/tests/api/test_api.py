@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from base64 import urlsafe_b64encode
 from datetime import UTC, date, datetime
+from functools import partial
+from queue import Queue
 from uuid import uuid4
 
+import duckdb
 import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
@@ -19,6 +23,8 @@ from statquest.contracts import (
     PullResult,
     RulesValidationError,
 )
+from statquest.core import storage
+from statquest.core.scheduler import RecomputeDebouncer
 from statquest.core.settings import Settings
 from statquest.main import create_app
 
@@ -279,6 +285,28 @@ def test_rules(client, settings):
     assert client.get(API + "/rules").json()["text"] == "version: 2"
 
 
+def test_recompute_entry_points_allow_an_independent_duckdb_connection(settings, monkeypatch):
+    observed_counts = Queue()
+
+    class IndependentGame(FakeGame):
+        def __init__(self, db):
+            self.db = db
+
+        def recompute(self):
+            with self.db.lock, duckdb.connect(str(self.db.path), config={"threads": 1}) as con:
+                observed_counts.put(con.execute("SELECT count(*) FROM raw_events").fetchone()[0])
+            return super().recompute()
+
+    monkeypatch.setattr("statquest.main.create_game_service", lambda db, *_: IndependentGame(db))
+    monkeypatch.setattr("statquest.main.RecomputeDebouncer", partial(RecomputeDebouncer, interval=0))
+    with TestClient(create_app(settings, connectors=[Manual])) as client:
+        assert observed_counts.get(timeout=2) == 0  # Startup recompute.
+        assert client.post(API + "/recompute").status_code == 200
+        assert observed_counts.get(timeout=2) == 0
+        assert client.post(API + "/manual-entries", json={"kind": "steps", "value": 1}).status_code == 201
+        assert observed_counts.get(timeout=2) == 1  # Debounced recompute after ingestion.
+
+
 def test_manual_events_pagination_filters_and_delete(client):
     for day in ("2026-12-04", "2026-12-05"):
         response = client.post(
@@ -322,6 +350,65 @@ def test_bad_manual_entries(client, body):
     assert client.post(API + "/manual-entries", json=body).status_code == 422
 
 
+def test_events_cursor_pages_through_timestamp_ties(client, app):
+    tied = NOW.replace(microsecond=123456)
+    identities = [("manual", "01"), ("webhook", "é"), ("manual", "02"), ("webhook", "alpha")]
+    db = app.state.runtime.db
+    for source, event_id in identities:
+        event = Event(source=source, source_event_id=event_id, kind="steps", ts=tied, value=1, unit="count")
+        run_id = storage.begin_run(db, source, "push")
+        storage.finish_run(db, run_id, source, events=[event])
+    assert client.post(API + "/connectors/webhook/push", headers=HEADERS, content=b"ok").is_success
+
+    params = {"kind": "steps", "limit": 1}
+    seen = []
+    for index in range(5):
+        response = client.get(API + "/events", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        assert len(page["items"]) == 1
+        item = page["items"][0]
+        seen.append((item["source"], item["source_event_id"], datetime.fromisoformat(item["ts"])))
+        if index < 4:
+            assert page["next_cursor"]
+            assert page["next_before"] == item["ts"]
+            params["cursor"] = page["next_cursor"]
+        else:
+            assert page["next_cursor"] is None
+            assert page["next_before"] is None
+    assert seen == [
+        ("webhook", "é", tied),
+        ("webhook", "alpha", tied),
+        ("manual", "02", tied),
+        ("manual", "01", tied),
+        ("webhook", "fixed", NOW),
+    ]
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "",
+        "invalid!",
+        *(
+            urlsafe_b64encode(payload).decode()
+            for payload in [
+                b"not-json",
+                b'["2026-12-05T00:00:00Z", "manual"]',
+                b'["2026-12-05T00:00:00", "manual", "id"]',
+                b'["0001-01-01T00:00:00+01:00", "manual", "id"]',
+                b'["2026-12-05T00:00:00Z", "manual", 42]',
+                b'["2026-12-05T00:00:00Z", "manual", "\\ud800"]',
+            ]
+        ),
+    ],
+)
+def test_events_cursor_rejects_malformed_values(client, cursor):
+    response = client.get(API + "/events", params={"cursor": cursor})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Invalid event cursor", "errors": []}
+
+
 def test_connector_metadata_and_runs(client):
     listing = client.get(API + "/connectors")
     assert TOKEN not in listing.text
@@ -358,7 +445,7 @@ def test_import_success_failure_and_cleanup(client, app, settings):
     response = client.post(path, files={"file": ("../../export.xml", b"xml", "text/xml")})
     assert response.json() == {"accepted": 1}
     webhook = app.state.runtime.registry.entries["webhook"].instance
-    assert webhook.upload.filename.endswith("export.xml")
+    assert webhook.upload.filename == "export.xml"
     assert webhook.upload.content_type == "text/xml"
     assert not webhook.upload.file_path.exists()
     assert client.post(path, files={"file": ("bad.xml", b"bad")}).status_code == 400
@@ -367,6 +454,15 @@ def test_import_success_failure_and_cleanup(client, app, settings):
     assert client.post(path, files={"file": ("big", b"x" * MIB)}).status_code == 200
     assert client.post(path, files={"file": ("big", b"x" * (MIB + 1))}).status_code == 413
     assert list((settings.data_dir / "tmp").iterdir()) == []
+
+
+def test_import_caps_basename(client, app):
+    name = "a" * 280 + ".xml"
+    response = client.post(API + "/connectors/webhook/import", files={"file": (f"parent\\{name}", b"xml")})
+    assert response.status_code == 200
+    filename = app.state.runtime.registry.entries["webhook"].instance.upload.filename
+    assert len(filename) == 255 and filename.endswith(".xml")
+    assert "/" not in filename and "\\" not in filename
 
 
 async def test_limits_abort_before_reading_tail(app, settings):
@@ -463,18 +559,35 @@ def test_same_origin_import_still_works(client):
     assert response.json() == {"accepted": 1}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "review ws-core-by-claude #2: a multipart form POST is a CORS simple request, so any website "
-        "can inject an import into a local instance."
-    ),
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+        {"Origin": "http://testserver", "Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Origin": "http://testserver:8000"},
+        {"Origin": "null"},
+        {"Origin": "http://[invalid"},
+    ],
 )
-def test_cross_site_import_is_rejected(client):
+def test_cross_site_import_is_rejected(client, headers):
     response = client.post(
         API + "/connectors/webhook/import",
         files={"file": ("export.xml", b"xml")},
-        headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+        headers=headers,
     )
     assert response.status_code == 403
     assert client.get(API + "/events").json()["items"] == []
+
+
+def test_cross_site_put_and_delete_are_rejected(client):
+    headers = {"Sec-Fetch-Site": "same-site"}
+    assert client.put(API + "/rules", headers=headers, json={"text": "version: 2"}).status_code == 403
+    assert client.delete(API + "/events/manual/id", headers=headers).status_code == 403
+
+
+def test_cross_site_push_still_requires_bearer_token(client):
+    path = API + "/connectors/webhook/push"
+    headers = {"Origin": "https://elsewhere.example", "Sec-Fetch-Site": "cross-site"}
+    assert client.post(path, headers=headers, content=b"ok").status_code == 401
+    assert client.post(path, headers=headers | HEADERS, content=b"ok").json() == {"accepted": 1}

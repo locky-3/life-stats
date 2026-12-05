@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from base64 import b64decode, urlsafe_b64encode
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from statquest.contracts import Database, Event, SimpleDatabase
 
 Trigger = Literal["schedule", "manual", "push", "stream", "startup"]
 RunStatus = Literal["ok", "error", "running"]
+EventCursor = tuple[datetime, str, str]
+STAGING_BATCH_SIZE = 1_000
 
 
 @dataclass(slots=True)
@@ -122,6 +125,51 @@ def event_out(row: tuple[Any, ...]) -> EventOut:
     )
 
 
+def upsert_events(con: DuckDBPyConnection, events: list[Event], now: datetime) -> None:
+    con.execute("""
+        CREATE TEMP TABLE staged_events AS
+        SELECT source, source_event_id, kind, ts, end_ts, value, unit, attributes,
+               0::BIGINT AS batch_position
+        FROM raw_events LIMIT 0
+    """)
+    for offset in range(0, len(events), STAGING_BATCH_SIZE):
+        batch = events[offset : offset + STAGING_BATCH_SIZE]
+        con.execute(
+            """
+            INSERT INTO staged_events
+            SELECT unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::VARCHAR[]),
+                   unnest(?::TIMESTAMPTZ[]), unnest(?::TIMESTAMPTZ[]), unnest(?::DOUBLE[]),
+                   unnest(?::VARCHAR[]), unnest(?::JSON[]), unnest(?::BIGINT[])
+            """,
+            [
+                [event.source for event in batch],
+                [event.source_event_id for event in batch],
+                [event.kind for event in batch],
+                [event.ts for event in batch],
+                [event.end_ts for event in batch],
+                [event.value for event in batch],
+                [event.unit for event in batch],
+                [json.dumps(event.attributes, allow_nan=False) for event in batch],
+                list(range(offset, offset + len(batch))),
+            ],
+        )
+    con.execute(
+        """
+        INSERT INTO raw_events
+            (source, source_event_id, kind, ts, end_ts, value, unit, attributes, ingested_at)
+        SELECT source, source_event_id, kind, ts, end_ts, value, unit, attributes, ?
+        FROM staged_events
+        QUALIFY row_number() OVER (PARTITION BY source, source_event_id ORDER BY batch_position DESC) = 1
+        ON CONFLICT (source, source_event_id) DO UPDATE SET
+            kind = excluded.kind, ts = excluded.ts, end_ts = excluded.end_ts,
+            value = excluded.value, unit = excluded.unit, attributes = excluded.attributes,
+            ingested_at = excluded.ingested_at
+        """,
+        [now],
+    )
+    con.execute("DROP TABLE staged_events")
+
+
 def finish_run(
     db: Database,
     run_id: int,
@@ -146,31 +194,7 @@ def finish_run(
         if row is None:
             return None
         if events:
-            con.executemany(
-                """
-                INSERT INTO raw_events
-                    (source, source_event_id, kind, ts, end_ts, value, unit, attributes, ingested_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (source, source_event_id) DO UPDATE SET
-                    kind = excluded.kind, ts = excluded.ts, end_ts = excluded.end_ts,
-                    value = excluded.value, unit = excluded.unit, attributes = excluded.attributes,
-                    ingested_at = excluded.ingested_at
-                """,
-                [
-                    (
-                        event.source,
-                        event.source_event_id,
-                        event.kind,
-                        event.ts,
-                        event.end_ts,
-                        event.value,
-                        event.unit,
-                        json.dumps(event.attributes, allow_nan=False),
-                        now,
-                    )
-                    for event in events
-                ],
-            )
+            upsert_events(con, events, now)
             if return_event:
                 result = EventOut(**events[0].model_dump(), ingested_at=now)
         if error is None:
@@ -211,21 +235,59 @@ def sync_runs(db: Database, connector_id: str, limit: int) -> list[SyncRun]:
         return [SyncRun.model_validate(dict(zip(columns, row, strict=True))) for row in result.fetchall()]
 
 
+def decode_event_cursor(cursor: str) -> EventCursor:
+    if not cursor or len(cursor) > 8_192:
+        raise ValueError("Invalid event cursor")
+    values = json.loads(b64decode(cursor, altchars=b"-_", validate=True).decode())
+    if not isinstance(values, list) or len(values) != 3 or not all(isinstance(v, str) for v in values):
+        raise ValueError("Invalid event cursor")
+    timestamp, source, event_id = values
+    ts = datetime.fromisoformat(timestamp)
+    if ts.utcoffset() is None or not 1 <= len(event_id) <= 256:
+        raise ValueError("Invalid event cursor")
+    event_id.encode()  # Reject escaped lone surrogates before binding the id to DuckDB.
+    return ts.astimezone(UTC), source, event_id
+
+
 def events_page(
-    db: Database, source: str | None, kind: str | None, before: datetime | None, limit: int
+    db: Database,
+    source: str | None,
+    kind: str | None,
+    before: datetime | None,
+    limit: int,
+    *,
+    cursor: EventCursor | None = None,
 ) -> EventsPage:
+    cursor_ts, cursor_source, cursor_id = cursor or (None, None, None)
     with db.connect() as con:
         rows = con.execute(
             """
             SELECT source, source_event_id, kind, ts, end_ts, value, unit, attributes, ingested_at
             FROM raw_events
             WHERE (? IS NULL OR source = ?) AND (? IS NULL OR kind = ?) AND (? IS NULL OR ts < ?)
-            ORDER BY ts DESC, source, source_event_id LIMIT ?
+              AND (? IS NULL OR (ts, source, source_event_id) < (?::TIMESTAMPTZ, ?::VARCHAR, ?::VARCHAR))
+            ORDER BY ts DESC, source DESC, source_event_id DESC LIMIT ?
             """,
-            [source, source, kind, kind, before, before, limit + 1],
+            [
+                source,
+                source,
+                kind,
+                kind,
+                before,
+                before,
+                cursor_ts,
+                cursor_ts,
+                cursor_source,
+                cursor_id,
+                limit + 1,
+            ],
         ).fetchall()
     items = [event_out(row) for row in rows[:limit]]
-    return EventsPage(items=items, next_before=items[-1].ts if len(rows) > limit else None)
+    if len(rows) <= limit:
+        return EventsPage(items=items, next_before=None)
+    last = items[-1]
+    key = json.dumps([last.ts.isoformat(), last.source, last.source_event_id])
+    return EventsPage(items=items, next_before=last.ts, next_cursor=urlsafe_b64encode(key.encode()).decode())
 
 
 def delete_manual_event(db: Database, source_event_id: str) -> bool:

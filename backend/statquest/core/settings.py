@@ -95,6 +95,14 @@ class Settings(BaseSettings):
     def prepare_paths(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dir = self.data_dir / "tmp"
+        if not tmp_dir.is_symlink():
+            for path in tmp_dir.glob("import-*"):
+                try:
+                    if path.is_file():
+                        path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Could not remove a leftover import file (%s)", type(exc).__name__)
         if self.rules_path.exists():
             return
         try:

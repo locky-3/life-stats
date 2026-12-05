@@ -47,6 +47,7 @@ def events(
     kind: str | None = None,
     before: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    cursor: str | None = None,
 ) -> schemas.EventsPage:
     if source is not None and not CONNECTOR_ID.fullmatch(source):
         raise HTTPException(422, "Invalid connector id")
@@ -54,7 +55,15 @@ def events(
         raise HTTPException(422, "Invalid metric kind")
     if before is not None and before.utcoffset() is None:
         raise HTTPException(422, "The before cursor requires a timezone offset")
-    return storage.events_page(runtime.db, source, kind, before, limit)
+    position = None
+    if cursor is not None:
+        try:
+            position = storage.decode_event_cursor(cursor)
+            if not CONNECTOR_ID.fullmatch(position[1]):
+                raise ValueError("Invalid source")
+        except (ValueError, OverflowError, RecursionError):
+            raise HTTPException(400, "Invalid event cursor") from None
+    return storage.events_page(runtime.db, source, kind, before, limit, cursor=position)
 
 
 @router.delete("/events/{source}/{source_event_id}", status_code=204)

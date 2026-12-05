@@ -145,12 +145,14 @@ class Registry:
         demo = settings.demo == "true" or (
             settings.demo == "auto"
             and not any(
-                entry.configured
-                and (
-                    bool(entry.plugin.modes & ACTIVE_MODES)
-                    or bool(entry.settings.values)
-                    or connector_id in allowlist
-                    or (connector_id == "webhook" and push_configured)
+                (entry.configured and bool(entry.plugin.modes & ACTIVE_MODES))
+                or (
+                    ConnectorMode.PUSH in entry.plugin.modes
+                    and (
+                        bool(entry.settings.values)
+                        or connector_id in allowlist
+                        or (connector_id == "webhook" and push_configured)
+                    )
                 )
                 for connector_id, entry in self.entries.items()
                 if connector_id not in {"manual", "mock"}

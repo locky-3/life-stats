@@ -10,7 +10,7 @@ from fastapi import APIRouter, FastAPI
 
 from statquest import __version__
 from statquest.api import data, game, system
-from statquest.api.runtime import Runtime, install_error_handlers
+from statquest.api.runtime import API_PREFIX, Runtime, install_error_handlers, install_origin_guard
 from statquest.api.schemas import ErrorResponse
 from statquest.api.static import mount_spa
 from statquest.contracts import Connector, GameService
@@ -66,8 +66,9 @@ def create_app(
         telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
     )
     install_error_handlers(app)
+    install_origin_guard(app)
     api = APIRouter(
-        prefix="/api/v1", responses={422: {"model": ErrorResponse}, 500: {"model": ErrorResponse}}
+        prefix=API_PREFIX, responses={422: {"model": ErrorResponse}, 500: {"model": ErrorResponse}}
     )
     for router in (system.router, game.router, data.router):
         api.include_router(router)

@@ -46,6 +46,20 @@ class PassiveWebhook(ManualConnector):
     id = "webhook"
 
 
+class AppleHealth(ManualConnector):
+    id = "apple_health"
+
+
+class ConfigurablePush(ManualConnector):
+    id = "configured_push"
+    config_fields = (ConfigField("channel", "Optional routing value", required=False),)
+
+
+class CredentialedPush(ManualConnector):
+    id = "credentialed_push"
+    config_fields = (ConfigField("account", "Required account"),)
+
+
 class StreamConnector(ManualConnector):
     id = "measurements"
     modes = frozenset({ConnectorMode.STREAM})
@@ -171,9 +185,34 @@ def test_discovery_skips_invalid_packages_and_entry_points(monkeypatch, caplog):
     ],
 )
 def test_passive_webhook_does_not_disable_demo_until_configured(allowlist, token, demo):
-    found = Registry(Settings(connectors=allowlist, webhook_token=token), [MockConnector, PassiveWebhook])
+    found = Registry(
+        Settings(connectors=allowlist, webhook_token=token),
+        [MockConnector, ManualConnector, PassiveWebhook, AppleHealth],
+    )
     assert found.demo_mode is demo
     assert found.entries["webhook"].instance is not None
+
+
+@pytest.mark.parametrize(
+    ("connectors", "allowlist", "env", "demo"),
+    [
+        ([AppleHealth], "", {}, True),
+        ([AppleHealth], "apple_health", {}, False),
+        ([ConfigurablePush], "", {}, True),
+        ([ConfigurablePush], "", {"STATQUEST_CONFIGURED_PUSH_CHANNEL": "local"}, False),
+        ([CredentialedPush], "", {}, True),
+        ([CredentialedPush], "credentialed_push", {}, False),
+        ([StreamConnector], "", {}, False),
+        ([StreamConnector], "manual", {}, False),
+    ],
+)
+def test_demo_auto_real_sources(connectors, allowlist, env, demo):
+    found = Registry(
+        Settings(connectors=allowlist, connector_environment=env),
+        [MockConnector, ManualConnector, *connectors],
+    )
+    assert found.demo_mode is demo
+    assert found.entries["manual"].instance is not None
 
 
 @pytest.fixture
@@ -277,6 +316,22 @@ def test_startup_recovers_interrupted_runs(tmp_path):
     assert storage.connector_state(db, "test_pull").last_status == "error"
 
 
+def test_prepare_paths_cleans_leftover_import_files(tmp_path):
+    tmp_dir = tmp_path / "tmp"
+    tmp_dir.mkdir()
+    stale = tmp_dir / "import-stale"
+    stale.touch()
+    other = tmp_dir / "other-file"
+    other.touch()
+    directory = tmp_dir / "import-directory"
+    directory.mkdir()
+    rules = tmp_path / "rules.yaml"
+    rules.write_text("version: 1")
+    Settings(data_dir=tmp_path).prepare_paths()
+    assert not stale.exists()
+    assert other.is_file() and directory.is_dir()
+
+
 async def test_stream_restarts_and_saves_events(db, ingestion):
     connector = ingestion.registry.entries["measurements"].instance
     async with asyncio.timeout(2):
@@ -284,6 +339,26 @@ async def test_stream_restarts_and_saves_events(db, ingestion):
     assert connector.attempts == 3
     runs = storage.sync_runs(db, connector.id, 10)
     assert [run.status for run in runs] == ["ok", "error", "error"]
+    assert storage.connector_state(db, connector.id).events_total == 1
+
+
+async def test_invalid_batch_keeps_the_stream_connected(db, ingestion, monkeypatch):
+    connector = ingestion.registry.entries["measurements"].instance
+    attempts = 0
+
+    async def stream(emit, stop):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await emit([metric("wrong_source")])
+        await emit([metric(connector.id)])
+        stop.set()
+
+    monkeypatch.setattr(connector, "stream", stream)
+    async with asyncio.timeout(2):
+        await supervise_stream(connector, ingestion, asyncio.Event(), initial_delay=0.005)
+    assert attempts == 1
+    assert [run.status for run in storage.sync_runs(db, connector.id, 10)] == ["ok", "error"]
     assert storage.connector_state(db, connector.id).events_total == 1
 
 
@@ -317,6 +392,32 @@ async def test_debouncer_coalesces_work_off_event_loop():
         await debouncer.close()
 
 
+async def test_debouncer_logs_exception_type_and_recovers(caplog):
+    recomputed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    attempts = 0
+
+    def recalculate():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            loop.call_soon_threadsafe(recomputed.set)
+            raise RuntimeError("FAKE_PRIVATE_RECOMPUTE_DETAIL")
+        loop.call_soon_threadsafe(recomputed.set)
+
+    debouncer = RecomputeDebouncer(recalculate, interval=0)
+    try:
+        debouncer.request()
+        await asyncio.wait_for(recomputed.wait(), 2)
+        recomputed.clear()
+        debouncer.request()
+        await asyncio.wait_for(recomputed.wait(), 2)
+        assert "RuntimeError" in caplog.text
+        assert "FAKE_PRIVATE_RECOMPUTE_DETAIL" not in caplog.text
+    finally:
+        await debouncer.close()
+
+
 async def test_scheduler_configures_jobs_and_starts_pull(ingestion):
     debouncer = RecomputeDebouncer(Mock())
     scheduler = Scheduler(ingestion, debouncer, "Europe/Warsaw")
@@ -338,23 +439,17 @@ async def test_scheduler_configures_jobs_and_starts_pull(ingestion):
 
 
 def test_duplicate_ids_in_one_batch_keep_the_last_event(db):
-    # Regression guard for a future bulk upsert: one batch may repeat a source_event_id.
+    # Put the two versions on opposite sides of a staging batch boundary.
+    fillers = [metric("test_pull", source_event_id=f"filler-{index}") for index in range(1_000)]
     run_id = storage.begin_run(db, "test_pull", "push")
     storage.finish_run(
-        db, run_id, "test_pull", events=[metric("test_pull", value=1), metric("test_pull", value=2)]
+        db, run_id, "test_pull", events=[metric("test_pull", value=1), *fillers, metric("test_pull", value=2)]
     )
-    page = storage.events_page(db, "test_pull", None, None, 10)
-    assert [item.value for item in page.items] == [2]
-    assert storage.connector_state(db, "test_pull").events_total == 1
+    page = storage.events_page(db, "test_pull", None, None, 1)
+    assert [(item.source_event_id, item.value) for item in page.items] == [("stable", 2)]
+    assert storage.connector_state(db, "test_pull").events_total == 1_001
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "review ws-core-by-claude #1: finish_run upserts row by row with executemany (about 1k rows/s) "
-        "while it holds db.lock. The real mock backfill of 16k events takes about 20 s."
-    ),
-)
 def test_batch_upsert_is_bulk_not_row_by_row(db):
     import time
 

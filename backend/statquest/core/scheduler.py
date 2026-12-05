@@ -48,8 +48,8 @@ class RecomputeDebouncer:
             self._next_start = loop.time() + self.interval
             try:
                 await asyncio.to_thread(self.recompute)
-            except Exception:
-                logger.error("Scheduled game recompute failed")
+            except Exception as exc:
+                logger.error("Scheduled game recompute failed (%s)", type(exc).__name__)
 
     async def close(self) -> None:
         self._closed.set()
@@ -69,7 +69,11 @@ async def supervise_stream(
 
     async def emit(events: list[Event]) -> None:
         nonlocal delay
-        await ingestion.emit(connector.id, events)
+        try:
+            await ingestion.emit(connector.id, events)
+        except PayloadError:
+            # Ingestion already recorded the rejected batch.
+            return
         delay = initial_delay
 
     while not stop.is_set():
@@ -78,7 +82,7 @@ async def supervise_stream(
             if stop.is_set():
                 return
             raise RuntimeError("Stream ended unexpectedly")
-        except (IngestionError, PayloadError):
+        except IngestionError:
             # The batch was already recorded by ingestion.
             pass
         except Exception as exc:
