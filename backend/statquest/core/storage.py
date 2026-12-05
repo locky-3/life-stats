@@ -43,6 +43,17 @@ def transaction(db: Database) -> Iterator[DuckDBPyConnection]:
             con.commit()
 
 
+def remove_demo_data(db: Database) -> int:
+    with transaction(db) as con:
+        row = con.execute("DELETE FROM raw_events WHERE source = 'mock'").fetchone()
+        assert row is not None
+        deleted = int(row[0])
+        if deleted:
+            con.execute("DELETE FROM connector_state WHERE connector_id = 'mock'")
+            con.execute("DELETE FROM sync_runs WHERE connector_id = 'mock'")
+    return deleted
+
+
 def connector_state(db: Database, connector_id: str) -> ConnectorState:
     with db.connect() as con:
         row = con.execute(

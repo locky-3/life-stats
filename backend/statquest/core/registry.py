@@ -142,7 +142,7 @@ class Registry:
         )
         allowlist = {item.strip() for item in settings.connectors.split(",") if item.strip()}
         push_configured = bool(settings.webhook_token and settings.webhook_token.get_secret_value())
-        demo = settings.demo == "true" or (
+        self.demo_enabled = settings.demo == "true" or (
             settings.demo == "auto"
             and not any(
                 (entry.configured and bool(entry.plugin.modes & ACTIVE_MODES))
@@ -160,7 +160,7 @@ class Registry:
         )
         for connector_id, entry in self.entries.items():
             if connector_id == "manual" or (
-                demo
+                self.demo_enabled
                 if connector_id == "mock"
                 else entry.configured and (not allowlist or connector_id in allowlist)
             ):
