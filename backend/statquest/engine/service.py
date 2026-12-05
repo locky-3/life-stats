@@ -13,12 +13,14 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import duckdb
@@ -27,12 +29,16 @@ from statquest.api import schemas
 from statquest.contracts import Database, GameService, RulesValidationError
 from statquest.engine.dbt_runner import DbtError, DbtRunner, validate_timezone
 from statquest.engine.evaluator import (
+    DEFAULT_TITLE,
+    MAX_FUTURE_DAYS,
     DayResult,
     Evaluation,
     InputResult,
     MetricDay,
+    Metrics,
     StatDayResult,
     evaluate,
+    title_for,
     xp_to_next_level,
 )
 from statquest.engine.fmt import unit_for
@@ -54,7 +60,9 @@ _TABLES: dict[str, str] = {
         "level INTEGER, xp BIGINT, xp_into_level BIGINT, xp_for_next_level BIGINT, delta_7d DOUBLE, "
         "detail JSON, PRIMARY KEY (day, stat_id)"
     ),
-    "game_buffs_daily": "day DATE, buff_id VARCHAR, reason VARCHAR, effects JSON, PRIMARY KEY (day, buff_id)",
+    "game_buffs_daily": (
+        "day DATE, buff_id VARCHAR, kind VARCHAR, reason VARCHAR, effects JSON, PRIMARY KEY (day, buff_id)"
+    ),
     "game_quests_daily": (
         "day DATE, quest_id VARCHAR, progress DOUBLE, unit VARCHAR, has_data BOOLEAN, completed BOOLEAN, "
         "xp_reward INTEGER, PRIMARY KEY (day, quest_id)"
@@ -79,6 +87,55 @@ def create_game_service(
     return EngineGameService(db, rules_path, timezone, character_name)
 
 
+class RulesApplyError(RuntimeError):
+    """The rules file was saved, but applying it (recompute) failed.
+
+    Deliberately not a `RulesValidationError`: the text was valid and is now on disk, so callers
+    can tell "saved" from "applied" (core maps unexpected errors to HTTP 500).
+    """
+
+
+def lock_held_by_current_thread(lock: Any) -> bool:
+    """True when the calling thread already owns `lock` (an `RLock`).
+
+    Uses `RLock._is_owned()` (CPython's C and Python RLock both provide it; it is what
+    `threading.Condition` relies on). Fallback: parse the owner thread id from `repr(lock)`
+    (`<locked _thread.RLock object owner=123 count=1 ...>`). If neither works, returns False.
+    """
+    is_owned = getattr(lock, "_is_owned", None)
+    if callable(is_owned):
+        with contextlib.suppress(Exception):
+            return bool(is_owned())
+    match = re.search(r"owner=(\d+)", repr(lock))
+    return match is not None and int(match.group(1)) == threading.get_ident()
+
+
+@dataclass(slots=True)
+class _DayView:
+    """Everything the day-specific reads need for one day, from stored rows or a fresh evaluation."""
+
+    level: int
+    total_xp: int
+    xp_gained: int
+    xp_into_level: int
+    xp_for_next_level: int
+    title: str
+    stats: dict[str, _StatRow]
+    buffs: dict[str, str]  # buff id -> reason
+    quests: dict[str, tuple[float, str, bool]]  # quest id -> (progress, unit, completed)
+    streaks: dict[str, tuple[int, int, bool]]  # streak id -> (current, best, active_today)
+
+
+@dataclass(frozen=True, slots=True)
+class _Evaluate:
+    """A day that needs an on-the-fly evaluation (done after the connection is closed)."""
+
+    key: tuple[Any, ...]
+    metrics: Metrics
+    today: date
+    day: date
+
+
 class EngineGameService:
     """`GameService` backed by dbt + the Python rules evaluator. Thread-safe via `db.lock`."""
 
@@ -100,50 +157,69 @@ class EngineGameService:
         kwargs: dict[str, Any] = {} if dbt_project_dir is None else {"project_dir": dbt_project_dir}
         self._dbt = DbtRunner(Path(db.path), timezone, **kwargs)
         self._rules_cache: dict[str, Rules] = {}
+        self._view_cache: dict[tuple[Any, ...], _DayView] = {}
         self._cache_lock = threading.Lock()
 
     # ------------------------------------------------------------------ recompute
 
     def recompute(self) -> schemas.RecomputeResult:
         started = datetime.now(UTC)
+        if lock_held_by_current_thread(self._db.lock):
+            # The lock is reentrant: a caller inside `with db.connect():` would let dbt open the
+            # file while that connection is still live, which DuckDB does not allow (§1).
+            return _failed(started, NESTED_RECOMPUTE_ERROR)
+        with self._db.lock:
+            return self._recompute_locked(started)
+
+    def _recompute_locked(self, started: datetime, text: str | None = None) -> schemas.RecomputeResult:
+        """Caller holds `db.lock` and no connection. `text` = rules to apply (default: the file)."""
         days = 0
         error: str | None = None
-        with self._db.lock:
-            try:
+        try:
+            if text is None:
                 text = self._rules_text_for_recompute()
-                rules = parse_rules(text)
-                # No DuckDB connection may be open while dbt runs (we hold the lock, so none is).
-                self._dbt.run()
-                with self._db.connect() as con:
-                    metrics = _read_metrics(con)
-                evaluation = evaluate(rules, metrics, self._clock())
-                with self._db.connect() as con:
-                    self._write(con, text, evaluation, started)
-                days = len(evaluation.days)
-                self._remember_rules(text, rules)
-            except RulesValidationError as exc:
-                error = "rules are invalid: " + "; ".join(exc.errors[:10])
-            except DbtError as exc:
-                error = str(exc)
-            except Exception as exc:
-                log.exception("recompute failed")
-                error = f"recompute failed: {type(exc).__name__}: {_clip(str(exc))}"
+            rules = parse_rules(text)
+            self._dbt.run()  # no DuckDB connection is open: we hold the lock and checked nesting
+            with self._db.connect() as con:
+                metrics = _read_metrics(con)
+            today = self._clock()
+            evaluation = evaluate(rules, metrics, today)
+            with self._db.connect() as con:
+                self._write(con, text, rules, evaluation, started, today)
+            days = len(evaluation.days)
+            self._remember_rules(text, rules)
+        except RulesValidationError as exc:
+            error = "rules are invalid: " + "; ".join(exc.errors[:10])
+        except DbtError as exc:
+            error = str(exc)
+        except Exception as exc:
+            log.exception("recompute failed")
+            error = f"recompute failed: {type(exc).__name__}: {_clip(str(exc))}"
+        finally:
+            with self._cache_lock:
+                self._view_cache.clear()
         if error:
             log.warning("recompute failed: %s", error)
+            return _failed(started, error)
         return schemas.RecomputeResult(
-            started_at=started,
-            finished_at=datetime.now(UTC),
-            days_computed=days,
-            ok=error is None,
-            error=error,
+            started_at=started, finished_at=datetime.now(UTC), days_computed=days, ok=True, error=None
         )
 
-    def _write(self, con: duckdb.DuckDBPyConnection, rules_text: str, ev: Evaluation, at: datetime) -> None:
-        rows = _rows(ev)
+    def _write(
+        self,
+        con: duckdb.DuckDBPyConnection,
+        rules_text: str,
+        rules: Rules,
+        ev: Evaluation,
+        at: datetime,
+        today: date,
+    ) -> None:
+        rows = _rows(ev, {b.id: b.kind for b in rules.buffs})
         meta = [
             ("rules_hash", _hash(rules_text)),
             ("rules_text", rules_text),
             ("computed_at", at.isoformat()),
+            ("today", today.isoformat()),
             ("first_day", ev.days[0].day.isoformat() if ev.days else ""),
             ("last_day", ev.days[-1].day.isoformat() if ev.days else ""),
         ]
@@ -171,13 +247,23 @@ class EngineGameService:
         return validate_rules_text(text)
 
     def save_rules(self, text: str) -> None:
+        """Validate, atomically replace the file, then recompute with exactly this text.
+
+        Replacement and rebuild run under `db.lock`, so concurrent saves can't interleave (each
+        save's rebuild applies its own rules). Raises `RulesValidationError` when invalid (nothing
+        written), `RulesApplyError` when the file was saved but the recompute failed, and
+        `RuntimeError` (nothing written) when called while this thread holds the database lock.
+        """
         errors = validate_rules_text(text)
         if errors:
             raise RulesValidationError(errors)
-        _atomic_write(self._rules_path, text)
-        result = self.recompute()
+        if lock_held_by_current_thread(self._db.lock):
+            raise RuntimeError(f"rules not saved: {NESTED_RECOMPUTE_ERROR}")
+        with self._db.lock:
+            _atomic_write(self._rules_path, text)
+            result = self._recompute_locked(datetime.now(UTC), text)
         if not result.ok:
-            log.warning("rules saved but recompute failed: %s", result.error)
+            raise RulesApplyError(f"rules saved but recompute failed: {result.error}")
 
     def _read_rules_file(self) -> str:
         return self._rules_path.read_text(encoding="utf-8")
@@ -218,126 +304,111 @@ class EngineGameService:
         self._remember_rules(text, rules)
         return rules
 
-    # ------------------------------------------------------------------ reads
+    # ------------------------------------------------------------------ day views
 
     def _today(self) -> date:
         return self._clock()
 
-    def character(self, day: date | None = None) -> schemas.Character:
-        day = day or self._today()
+    def _plan_day(self, con: duckdb.DuckDBPyConnection, rules: Rules, day: date) -> _DayView | _Evaluate:
+        """The requested day with §7.1 semantics, whether or not the last recompute stored it.
+
+        * Stored rows are used when the day was computed and its "incomplete day" status is unchanged
+          (the clock's today equals the today of the last recompute, or the day is before both).
+        * Days before tracking started (§7.1 item 8) are the zero state: level 1, no XP, stats 0,
+          no buffs, streaks 0, title by the usual first match (`top_stat` never matches at 0).
+        * Any other day (after the last computed day, or after midnight without a recompute) is
+          evaluated on the fly from the stored daily metrics and the snapshot rules, so streaks,
+          buffs, modifiers, stat windows and titles follow the same rules as computed days.
+        """
+        meta = dict(_fetchall(con, "SELECT key, value FROM game_meta"))
+        first = _parse_day(meta.get("first_day"))
+        last = _parse_day(meta.get("last_day"))
+        stored_today = _parse_day(meta.get("today"))
+        today = self._today()
+        if first is not None and day < first:
+            return _zero_view(rules)
+        if (
+            first is not None
+            and last is not None
+            and stored_today is not None
+            and first <= day <= last
+            and (stored_today == today or day < min(stored_today, today))
+        ):
+            view = _stored_view(con, day)
+            if view is not None:
+                return view
+        key = (meta.get("rules_hash"), meta.get("computed_at"), today, day)
+        with self._cache_lock:
+            cached = self._view_cache.get(key)
+        if cached is not None:
+            return cached
+        return _Evaluate(key, _read_metrics_or_empty(con), today, day)
+
+    def _resolve(self, rules: Rules, plan: _DayView | _Evaluate) -> _DayView:
+        """Evaluate a planned day (outside the database lock) and cache the result."""
+        if isinstance(plan, _DayView):
+            return plan
+        view = _evaluated_view(rules, plan.metrics, plan.today, plan.day)
+        with self._cache_lock:
+            if len(self._view_cache) > 32:
+                self._view_cache.clear()
+            self._view_cache[plan.key] = view
+        return view
+
+    def _read_day(self, day: date) -> tuple[Rules | None, _DayView | None]:
         with self._db.connect() as con:
             rules = self._snapshot(con)
-            row = _fetchone(
-                con,
-                "SELECT day, level, total_xp, xp_gained, xp_into_level, xp_for_next_level, title "
-                "FROM game_character_daily WHERE day <= ? ORDER BY day DESC LIMIT 1",
-                [day],
+            plan = self._plan_day(con, rules, day) if rules else None
+        if rules is None or plan is None:
+            return rules, None
+        return rules, self._resolve(rules, plan)
+
+    # ------------------------------------------------------------------ reads
+
+    def character(self, day: date | None = None) -> schemas.Character:
+        day = day or self._today()
+        rules, view = self._read_day(day)
+        if rules is None or view is None:
+            return schemas.Character(
+                name=self._character_name or "Adventurer",
+                title=DEFAULT_TITLE,
+                level=1,
+                total_xp=0,
+                xp_into_level=0,
+                xp_for_next_level=xp_to_next_level(1, 100, 1.15),
+                xp_today=0,
+                stats=[],
+                active_buffs=[],
+                streaks=[],
+                as_of=day,
             )
-            data_day: date | None = row[0] if row else None
-            stat_rows = _stat_rows(con, data_day) if data_day else {}
-            streak_rows = (
-                _fetchall(
-                    con,
-                    "SELECT streak_id, current, best, active_today FROM game_streaks_daily WHERE day = ?",
-                    [data_day],
-                )
-                if data_day
-                else []
-            )
-            buffs = self._buffs(con, rules, day) if rules else []
-        name = self._character_name or (rules.character.name if rules else "Adventurer")
-        stats = [self._stat_value(rules, s, stat_rows.get(s.id)) for s in rules.stats] if rules else []
-        streak_map = {r[0]: r for r in streak_rows}
         streaks = []
-        for sk in rules.streaks if rules else []:
-            sr = streak_map.get(sk.id)
-            exact = data_day == day
+        for sk in rules.streaks:
+            current, best, active = view.streaks.get(sk.id, (0, 0, False))
             streaks.append(
-                schemas.Streak(
-                    id=sk.id,
-                    name=sk.name,
-                    current=int(sr[1]) if sr else 0,
-                    best=int(sr[2]) if sr else 0,
-                    active_today=bool(sr[3]) if sr and exact else False,
-                )
+                schemas.Streak(id=sk.id, name=sk.name, current=current, best=best, active_today=active)
             )
-        if row is None:
-            base = rules.leveling.base_xp if rules else 100.0
-            growth = rules.leveling.growth if rules else 1.15
-            level, total, gained, into, nxt = 1, 0, 0, 0, xp_to_next_level(1, base, growth)
-            title = rules.character.titles[-1].title if rules and rules.character.titles else "Novice"
-        else:
-            level, total, gained, into, nxt, title = (
-                int(row[1]),
-                int(row[2]),
-                int(row[3]),
-                int(row[4]),
-                int(row[5]),
-                str(row[6]),
-            )
-            if data_day != day:
-                gained = 0
         return schemas.Character(
-            name=name,
-            title=title,
-            level=level,
-            total_xp=total,
-            xp_into_level=into,
-            xp_for_next_level=nxt,
-            xp_today=gained,
-            stats=stats,
-            active_buffs=buffs,
+            name=self._character_name or rules.character.name,
+            title=view.title,
+            level=view.level,
+            total_xp=view.total_xp,
+            xp_into_level=view.xp_into_level,
+            xp_for_next_level=view.xp_for_next_level,
+            xp_today=view.xp_gained,
+            stats=[_stat_value(rules, s, view.stats.get(s.id)) for s in rules.stats],
+            active_buffs=_buff_list(rules, view, day),
             streaks=streaks,
             as_of=day,
         )
 
-    def _stat_value(self, rules: Rules | None, s: StatRule, row: _StatRow | None) -> schemas.StatValue:
-        if row is None:
-            assert rules is not None
-            nxt = xp_to_next_level(1, rules.leveling.stat_base_xp, rules.leveling.stat_growth)
-            return schemas.StatValue(
-                id=s.id,
-                name=s.name,
-                description=s.description,
-                icon=s.icon,
-                color=s.color,
-                value=0.0,
-                base_value=0.0,
-                modifiers=[],
-                level=1,
-                xp=0,
-                xp_into_level=0,
-                xp_for_next_level=nxt,
-                delta_7d=0.0,
-            )
-        return schemas.StatValue(
-            id=s.id,
-            name=s.name,
-            description=s.description,
-            icon=s.icon,
-            color=s.color,
-            value=row.value,
-            base_value=row.base_value,
-            modifiers=[_modifier(m) for m in row.detail.get("modifiers", [])],
-            level=row.level,
-            xp=row.xp,
-            xp_into_level=row.xp_into_level,
-            xp_for_next_level=row.xp_for_next_level,
-            delta_7d=row.delta_7d,
-        )
-
     def stat_breakdown(self, stat_id: str, day: date | None = None) -> schemas.StatBreakdown:
         day = day or self._today()
-        with self._db.connect() as con:
-            rules = self._snapshot(con)
-            if rules is None:
-                raise KeyError(stat_id)
-            stat = rules.stat(stat_id)  # KeyError for unknown stats
-            row_day = _fetchone(
-                con, "SELECT max(day) FROM game_stat_daily WHERE day <= ? AND stat_id = ?", [day, stat_id]
-            )
-            data_day: date | None = row_day[0] if row_day else None
-            row = _stat_rows(con, data_day).get(stat_id) if data_day else None
+        rules, view = self._read_day(day)
+        if rules is None or view is None:
+            raise KeyError(stat_id)
+        stat = rules.stat(stat_id)  # KeyError for unknown stats
+        row = view.stats.get(stat_id)
         total_weight = sum(i.weight for i in stat.inputs)
         if row is None:
             inputs = [
@@ -369,9 +440,6 @@ class EngineGameService:
                 ],
             )
         detail = row.detail
-        explanation = list(detail.get("explanation", []))
-        if data_day != day:
-            explanation.insert(0, f"Showing the last computed day ({data_day}); recompute to update")
         return schemas.StatBreakdown(
             stat_id=stat.id,
             name=stat.name,
@@ -382,7 +450,7 @@ class EngineGameService:
             window_days=int(detail.get("window_days", stat.window_days)),
             inputs=[schemas.StatInput.model_validate(i) for i in detail.get("inputs", [])],
             modifiers=[_modifier(m) for m in detail.get("modifiers", [])],
-            explanation=explanation,
+            explanation=list(detail.get("explanation", [])),
         )
 
     def history(self, start: date, end: date) -> list[schemas.HistoryDay]:
@@ -400,15 +468,15 @@ class EngineGameService:
             )
             buffs = _fetchall(
                 con,
-                "SELECT day, buff_id FROM game_buffs_daily WHERE day BETWEEN ? AND ? ORDER BY buff_id",
+                "SELECT day, buff_id, kind FROM game_buffs_daily WHERE day BETWEEN ? AND ? ORDER BY buff_id",
                 [start, end],
             )
         by_day_stats: dict[date, dict[str, float]] = {}
         for d, sid, value in stats:
             by_day_stats.setdefault(d, {})[sid] = float(value)
-        by_day_buffs: dict[date, list[str]] = {}
-        for d, bid in buffs:
-            by_day_buffs.setdefault(d, []).append(bid)
+        by_day_buffs: dict[date, dict[str, Literal["buff", "debuff"]]] = {}
+        for d, bid, kind in buffs:
+            by_day_buffs.setdefault(d, {})[bid] = "debuff" if kind == "debuff" else "buff"
         return [
             schemas.HistoryDay(
                 day=d,
@@ -416,7 +484,8 @@ class EngineGameService:
                 total_xp=int(total),
                 xp_gained=int(gained),
                 stats=by_day_stats.get(d, {}),
-                buffs=by_day_buffs.get(d, []),
+                buffs=list(by_day_buffs.get(d, {})),
+                buff_kinds=by_day_buffs.get(d, {}),
             )
             for d, level, total, gained in rows
         ]
@@ -451,22 +520,15 @@ class EngineGameService:
 
     def quests(self, day: date | None = None) -> list[schemas.Quest]:
         day = day or self._today()
-        with self._db.connect() as con:
-            rules = self._snapshot(con)
-            rows = _fetchall(
-                con,
-                "SELECT quest_id, progress, unit, completed, xp_reward FROM game_quests_daily WHERE day = ?",
-                [day],
-            )
-        if rules is None:
+        rules, view = self._read_day(day)
+        if rules is None or view is None:
             return []
-        by_id = {r[0]: r for r in rows}
         weekday = WEEKDAYS[day.weekday()]
         out: list[schemas.Quest] = []
         for q in rules.quests:
             if weekday not in q.weekdays:
                 continue
-            r = by_id.get(q.id)
+            progress, unit, completed = view.quests.get(q.id, (0.0, "", False))
             out.append(
                 schemas.Quest(
                     id=q.id,
@@ -476,9 +538,9 @@ class EngineGameService:
                     day=day,
                     metric=q.metric,
                     target=q.target,
-                    progress=float(r[1]) if r else 0.0,
-                    unit=(r[2] if r else None) or unit_for(q.metric),
-                    completed=bool(r[3]) if r else False,
+                    progress=progress,
+                    unit=unit or unit_for(q.metric),
+                    completed=completed,
                     xp_reward=q.xp,
                 )
             )
@@ -510,14 +572,151 @@ class EngineGameService:
 
     def buffs(self, day: date | None = None) -> list[schemas.Buff]:
         day = day or self._today()
-        with self._db.connect() as con:
-            rules = self._snapshot(con)
-            return self._buffs(con, rules, day) if rules else []
+        rules, view = self._read_day(day)
+        return _buff_list(rules, view, day) if rules and view else []
 
-    def _buffs(self, con: duckdb.DuckDBPyConnection, rules: Rules, day: date) -> list[schemas.Buff]:
-        rows = _fetchall(con, "SELECT buff_id, reason FROM game_buffs_daily WHERE day = ?", [day])
-        reasons = {r[0]: r[1] for r in rows}
-        return [_buff(b, day, reasons[b.id]) for b in rules.buffs if b.id in reasons]
+
+NESTED_RECOMPUTE_ERROR = (
+    "recompute refused: the calling thread already holds the database lock (an open connection?); "
+    "dbt must run with no other DuckDB connection open, so call it outside `with db.connect()`"
+)
+
+
+def _failed(started: datetime, error: str) -> schemas.RecomputeResult:
+    return schemas.RecomputeResult(
+        started_at=started, finished_at=datetime.now(UTC), days_computed=0, ok=False, error=error
+    )
+
+
+def _parse_day(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _stored_view(con: duckdb.DuckDBPyConnection, day: date) -> _DayView | None:
+    row = _fetchone(
+        con,
+        "SELECT level, total_xp, xp_gained, xp_into_level, xp_for_next_level, title "
+        "FROM game_character_daily WHERE day = ?",
+        [day],
+    )
+    if row is None:
+        return None
+    buffs = _fetchall(con, "SELECT buff_id, reason FROM game_buffs_daily WHERE day = ?", [day])
+    quests = _fetchall(
+        con, "SELECT quest_id, progress, unit, completed FROM game_quests_daily WHERE day = ?", [day]
+    )
+    streaks = _fetchall(
+        con, "SELECT streak_id, current, best, active_today FROM game_streaks_daily WHERE day = ?", [day]
+    )
+    return _DayView(
+        level=int(row[0]),
+        total_xp=int(row[1]),
+        xp_gained=int(row[2]),
+        xp_into_level=int(row[3]),
+        xp_for_next_level=int(row[4]),
+        title=str(row[5]),
+        stats=_stat_rows(con, day),
+        buffs={r[0]: r[1] for r in buffs},
+        quests={r[0]: (float(r[1]), r[2] or "", bool(r[3])) for r in quests},
+        streaks={r[0]: (int(r[1]), int(r[2]), bool(r[3])) for r in streaks},
+    )
+
+
+def _zero_view(rules: Rules) -> _DayView:
+    zeros = {s.id: 0.0 for s in rules.stats}
+    return _DayView(
+        level=1,
+        total_xp=0,
+        xp_gained=0,
+        xp_into_level=0,
+        xp_for_next_level=xp_to_next_level(1, rules.leveling.base_xp, rules.leveling.growth),
+        title=title_for(rules, 1, zeros),
+        stats={},
+        buffs={},
+        quests={},
+        streaks={},
+    )
+
+
+FALLBACK_HORIZON_DAYS = 400
+"""Requests further than this after the last data/today are evaluated up to the horizon and then
+extrapolated: with no data for longer than every window (≤ 365 days) and offset (≤ 366 days),
+XP, levels, stats, buffs and conditions no longer change, only streak runs keep growing."""
+
+
+def _evaluated_view(rules: Rules, metrics: Metrics, today: date, day: date) -> _DayView:
+    last_data = max((d for d in metrics if d <= today + timedelta(days=MAX_FUTURE_DAYS)), default=today)
+    horizon = max(today, last_data) + timedelta(days=FALLBACK_HORIZON_DAYS)
+    through = min(day, horizon)
+    ev = evaluate(rules, metrics, today, through)
+    result = next((r for r in ev.days if r.day == through), None)
+    if result is None:  # requested day before the first evaluated day
+        return _zero_view(rules)
+    rows: dict[str, list[tuple[Any, ...]]] = {t: [] for t in _TABLES if t != "game_meta"}
+    _day_rows(result, rows, {b.id: b.kind for b in rules.buffs})
+    extra = (day - through).days
+    streaks: dict[str, tuple[int, int, bool]] = {}
+    for _, sid, current, best, active in rows["game_streaks_daily"]:
+        if extra and active:  # the condition holds every day from here on
+            current += extra
+            best = max(best, current + 1)
+        streaks[sid] = (current, best, active)
+    return _DayView(
+        level=result.level,
+        total_xp=result.total_xp,
+        xp_gained=result.xp_gained if extra == 0 else 0,
+        xp_into_level=result.xp_into_level,
+        xp_for_next_level=result.xp_for_next_level,
+        title=result.title,
+        stats={r[1]: _StatRow(r[1:]) for r in rows["game_stat_daily"]},
+        buffs={r[1]: r[3] for r in rows["game_buffs_daily"]},
+        quests={r[1]: (float(r[2]), r[3] or "", bool(r[5])) for r in rows["game_quests_daily"]},
+        streaks=streaks,
+    )
+
+
+def _stat_value(rules: Rules, s: StatRule, row: _StatRow | None) -> schemas.StatValue:
+    if row is None:
+        nxt = xp_to_next_level(1, rules.leveling.stat_base_xp, rules.leveling.stat_growth)
+        return schemas.StatValue(
+            id=s.id,
+            name=s.name,
+            description=s.description,
+            icon=s.icon,
+            color=s.color,
+            value=0.0,
+            base_value=0.0,
+            modifiers=[],
+            level=1,
+            xp=0,
+            xp_into_level=0,
+            xp_for_next_level=nxt,
+            delta_7d=0.0,
+        )
+    return schemas.StatValue(
+        id=s.id,
+        name=s.name,
+        description=s.description,
+        icon=s.icon,
+        color=s.color,
+        value=row.value,
+        base_value=row.base_value,
+        modifiers=[_modifier(m) for m in row.detail.get("modifiers", [])],
+        level=row.level,
+        xp=row.xp,
+        xp_into_level=row.xp_into_level,
+        xp_for_next_level=row.xp_for_next_level,
+        delta_7d=row.delta_7d,
+    )
+
+
+def _buff_list(rules: Rules, view: _DayView, day: date) -> list[schemas.Buff]:
+    return [_buff(b, day, view.buffs[b.id]) for b in rules.buffs if b.id in view.buffs]
 
 
 # ---------------------------------------------------------------------- helpers
@@ -608,6 +807,18 @@ def _read_metrics(con: duckdb.DuckDBPyConnection) -> dict[date, dict[str, Metric
     return out
 
 
+def _read_metrics_or_empty(con: duckdb.DuckDBPyConnection) -> dict[date, dict[str, MetricDay]]:
+    try:
+        return _read_metrics(con)
+    except duckdb.CatalogException:  # never built
+        return {}
+
+
+# Presentation rounding: the evaluator keeps full precision; only stored/served values are rounded.
+def _r2(value: float) -> float:
+    return round(value, 2)
+
+
 def _input_json(i: InputResult, total_weight: float) -> dict[str, Any]:
     return {
         "metric": i.metric,
@@ -616,8 +827,8 @@ def _input_json(i: InputResult, total_weight: float) -> dict[str, Any]:
         "unit": i.unit,
         "target": i.target,
         "weight": round(i.weight / total_weight, 4) if total_weight else 0.0,
-        "score": i.score,
-        "contribution": i.contribution,
+        "score": round(i.score, 4),
+        "contribution": _r2(i.contribution),
         "note": i.note,
     }
 
@@ -638,17 +849,17 @@ def _stat_detail(r: StatDayResult) -> str:
     )
 
 
-def _rows(ev: Evaluation) -> dict[str, list[tuple[Any, ...]]]:
+def _rows(ev: Evaluation, buff_kinds: Mapping[str, str]) -> dict[str, list[tuple[Any, ...]]]:
     rows: dict[str, list[tuple[Any, ...]]] = {t: [] for t in _TABLES if t != "game_meta"}
     for day in ev.days:
-        _day_rows(day, rows)
+        _day_rows(day, rows, buff_kinds)
     rows["game_achievements"] = [
-        (a.achievement_id, a.unlocked_on, a.progress) for a in ev.achievements.values()
+        (a.achievement_id, a.unlocked_on, round(a.progress, 4)) for a in ev.achievements.values()
     ]
     return rows
 
 
-def _day_rows(d: DayResult, rows: dict[str, list[tuple[Any, ...]]]) -> None:
+def _day_rows(d: DayResult, rows: dict[str, list[tuple[Any, ...]]], buff_kinds: Mapping[str, str]) -> None:
     rows["game_character_daily"].append(
         (d.day, d.level, d.total_xp, d.xp_gained, d.xp_into_level, d.xp_for_next_level, d.title)
     )
@@ -657,19 +868,20 @@ def _day_rows(d: DayResult, rows: dict[str, list[tuple[Any, ...]]]) -> None:
             (
                 d.day,
                 s.stat_id,
-                s.value,
-                s.base_value,
-                s.daily_score,
+                _r2(s.value),
+                _r2(s.base_value),
+                None if s.daily_score is None else _r2(s.daily_score),
                 s.level,
                 s.xp,
                 s.xp_into_level,
                 s.xp_for_next_level,
-                s.delta_7d,
+                _r2(s.delta_7d),
                 _stat_detail(s),
             )
         )
     for b in d.buffs:
-        rows["game_buffs_daily"].append((d.day, b.buff_id, b.reason, json.dumps(b.effects)))
+        kind = buff_kinds.get(b.buff_id, "buff")
+        rows["game_buffs_daily"].append((d.day, b.buff_id, kind, b.reason, json.dumps(b.effects)))
     for q in d.quests:
         rows["game_quests_daily"].append(
             (d.day, q.quest_id, q.progress, q.unit, q.has_data, q.completed, q.xp_reward)

@@ -13,8 +13,14 @@ import pytest
 from statquest.api import schemas
 from statquest.contracts import GameService, RulesValidationError, SimpleDatabase
 from statquest.engine import service as service_mod
-from statquest.engine.service import EngineGameService, create_game_service
-from tests.engine.conftest import fixed_clock, insert_events, utc
+from statquest.engine.dbt_runner import DbtError
+from statquest.engine.service import (
+    EngineGameService,
+    RulesApplyError,
+    create_game_service,
+    lock_held_by_current_thread,
+)
+from tests.engine.conftest import DEFAULT_RULES_PATH, fixed_clock, insert_events, utc
 
 pytestmark = pytest.mark.slow
 
@@ -159,7 +165,9 @@ def test_future_day_carries_last_state_forward(db: SimpleDatabase, svc: EngineGa
     assert ch.total_xp == svc.character().total_xp
     assert ch.xp_today == 0 and ch.active_buffs == []
     bd = svc.stat_breakdown("STR", later)
-    assert bd.explanation[0].startswith("Showing the last computed day (2026-01-03)")
+    assert bd.day == later and bd.explanation  # evaluated for that day, not the last computed one
+    focus = next(s for s in ch.stats if s.id == "FOCUS")
+    assert focus.modifiers == []  # today's same-day buffs are not active three days later
     early = svc.character(TODAY - timedelta(days=30))
     assert early.total_xp == 0 and early.level == 1
 
@@ -329,3 +337,233 @@ def test_concurrent_reads_during_recompute(db: SimpleDatabase, svc: EngineGameSe
         for t in threads:
             t.join(timeout=30)
     assert errors == []
+
+
+# --- fix round 1: rules save is serialised with its rebuild and reports failed application -----
+
+
+def test_save_rules_reports_saved_but_not_applied(
+    db: SimpleDatabase,
+    svc: EngineGameService,
+    rules_file: Path,
+    default_rules_text: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed(db)
+    assert svc.recompute().ok
+    assert svc.character().name == "Adventurer"
+
+    def failing_run() -> Any:
+        raise DbtError("dbt failed: boom")
+
+    monkeypatch.setattr(svc._dbt, "run", failing_run)
+    new_text = default_rules_text.replace("name: Adventurer", "name: Renamed")
+    with pytest.raises(RuntimeError, match="rules saved but recompute failed: dbt failed: boom") as exc:
+        svc.save_rules(new_text)
+    assert isinstance(exc.value, RulesApplyError)
+    assert not isinstance(exc.value, RulesValidationError)
+    assert rules_file.read_text(encoding="utf-8") == new_text  # saved ...
+    assert svc.character().name == "Adventurer"  # ... but not applied
+
+
+def test_concurrent_saves_do_not_interleave(
+    db: SimpleDatabase,
+    svc: EngineGameService,
+    rules_file: Path,
+    default_rules_text: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed(db)
+    text_a = default_rules_text.replace("name: Adventurer", "name: Alpha")
+    text_b = default_rules_text.replace("name: Adventurer", "name: Bravo")
+    real_run = svc._dbt.run
+    real_evaluate = service_mod.evaluate
+    entered, release = threading.Event(), threading.Event()
+    applied: list[str] = []
+
+    def paused_run() -> Any:
+        if not entered.is_set():  # pause save A inside its rebuild, after its file replacement
+            entered.set()
+            assert release.wait(10)
+        return real_run()
+
+    def recording_evaluate(rules: Any, *args: Any, **kwargs: Any) -> Any:
+        applied.append(rules.character.name)
+        return real_evaluate(rules, *args, **kwargs)
+
+    monkeypatch.setattr(svc._dbt, "run", paused_run)
+    monkeypatch.setattr(service_mod, "evaluate", recording_evaluate)
+    errors: list[BaseException] = []
+
+    def save(text: str) -> None:
+        try:
+            svc.save_rules(text)
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    a = threading.Thread(target=save, args=(text_a,))
+    a.start()
+    assert entered.wait(10)
+    b = threading.Thread(target=save, args=(text_b,))
+    b.start()
+    b.join(0.3)
+    assert b.is_alive()  # B waits for A's rebuild ...
+    assert rules_file.read_text(encoding="utf-8") == text_a  # ... before replacing the file
+    release.set()
+    a.join(30)
+    b.join(30)
+    assert not a.is_alive() and not b.is_alive() and errors == []
+    assert applied == ["Alpha", "Bravo"]  # each rebuild used its own save's rules
+    assert rules_file.read_text(encoding="utf-8") == text_b
+    assert svc.character().name == "Bravo"
+
+
+# --- fix round 1: dbt never runs next to a live connection of the calling thread ---------------
+
+
+def test_recompute_inside_an_open_connection_is_refused(
+    db: SimpleDatabase, svc: EngineGameService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed(db)
+    calls: list[str] = []
+    monkeypatch.setattr(svc._dbt, "run", lambda: calls.append("dbt"))
+    with db.connect() as con:
+        res = svc.recompute()
+        assert con.execute("SELECT 1").fetchone() == (1,)
+    assert not res.ok and res.days_computed == 0
+    assert res.error is not None and res.error.startswith("recompute refused")
+    assert calls == []  # dbt did not run
+
+
+def test_save_rules_inside_an_open_connection_writes_nothing(
+    db: SimpleDatabase, svc: EngineGameService, rules_file: Path, default_rules_text: str
+) -> None:
+    with db.connect(), pytest.raises(RuntimeError, match="rules not saved") as exc:
+        svc.save_rules(default_rules_text.replace("name: Adventurer", "name: Nested"))
+    assert not isinstance(exc.value, RulesValidationError)
+    assert rules_file.read_text(encoding="utf-8") == default_rules_text
+
+
+def test_recompute_from_another_thread_waits_for_the_lock(db: SimpleDatabase, svc: EngineGameService) -> None:
+    _seed(db)
+    results: list[schemas.RecomputeResult] = []
+    with db.connect():
+        t = threading.Thread(target=lambda: results.append(svc.recompute()))
+        t.start()
+        t.join(0.2)
+        assert t.is_alive()  # another thread's connection: wait, don't refuse
+    t.join(30)
+    assert results and results[0].ok
+
+
+def test_lock_held_by_current_thread() -> None:
+    lock = threading.RLock()
+    assert not lock_held_by_current_thread(lock)
+    with lock:
+        assert lock_held_by_current_thread(lock)
+        seen: list[bool] = []
+        other = threading.Thread(target=lambda: seen.append(lock_held_by_current_thread(lock)))
+        other.start()
+        other.join()
+        assert seen == [False]
+    assert not lock_held_by_current_thread(lock)
+
+
+def test_lock_held_by_current_thread_fallback_uses_repr() -> None:
+    class ReprOnlyLock:  # no `_is_owned`: the owner id is read from the repr
+        def __init__(self, owner: int | None) -> None:
+            self.owner = owner
+
+        def __repr__(self) -> str:
+            if self.owner is None:
+                return "<unlocked _thread.RLock object owner=0 count=0 at 0x1>"
+            return f"<locked _thread.RLock object owner={self.owner} count=1 at 0x1>"
+
+    assert lock_held_by_current_thread(ReprOnlyLock(threading.get_ident()))
+    assert not lock_held_by_current_thread(ReprOnlyLock(threading.get_ident() + 1))
+    assert not lock_held_by_current_thread(ReprOnlyLock(None))
+    assert not lock_held_by_current_thread(object())
+
+
+# --- fix round 1: day-specific reads follow §7.1 for any day -----------------------------------
+
+
+def test_day_after_last_computed_day_continues_streaks(db: SimpleDatabase, svc: EngineGameService) -> None:
+    _seed(db)  # Jan 3 (today): slept 8h -> well_rested holds; Jan 2: 5h -> it did not
+    assert svc.recompute().ok
+    streak = {s.id: s for s in svc.character().streaks}["well_rested"]
+    assert (streak.current, streak.best, streak.active_today) == (0, 1, True)
+    nxt = {s.id: s for s in svc.character(TODAY + timedelta(days=1)).streaks}["well_rested"]
+    assert (nxt.current, nxt.best, nxt.active_today) == (1, 1, False)  # yesterday's run counts
+
+
+def test_future_day_buffs_and_modifiers_agree(db: SimpleDatabase, svc: EngineGameService) -> None:
+    _seed(db)
+    assert svc.recompute().ok
+    for d in (TODAY, TODAY + timedelta(days=1), TODAY + timedelta(days=5)):
+        ch = svc.character(d)
+        active = {b.id for b in ch.active_buffs}
+        assert active == {b.id for b in svc.buffs(d)}
+        for s in ch.stats:
+            assert {m.buff_id for m in s.modifiers} <= active, (d, s.id)
+            assert {m.buff_id for m in svc.stat_breakdown(s.id, d).modifiers} == {
+                m.buff_id for m in s.modifiers
+            }
+    assert svc.character(TODAY + timedelta(days=1)).active_buffs == []
+
+
+def test_title_on_a_day_before_tracking_uses_first_match(
+    db: SimpleDatabase, tmp_path: Path, default_rules_text: str
+) -> None:
+    _seed(db)
+    import yaml
+
+    data = yaml.safe_load(default_rules_text)
+    data["character"]["titles"] = [{"min_level": 3, "title": "Veteran only"}]
+    path = tmp_path / "custom.yaml"
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    svc = EngineGameService(db, path, "Europe/Warsaw", clock=fixed_clock(TODAY))
+    assert svc.recompute().ok
+    early = svc.character(TODAY - timedelta(days=30))
+    assert (early.level, early.title) == (1, "Novice")
+    assert all(s.value == 0 for s in early.stats) and early.active_buffs == []
+
+
+def test_incomplete_today_is_reevaluated_after_midnight(db: SimpleDatabase, rules_file: Path) -> None:
+    _seed(db)
+    insert_events(db, [("s2", "steps", utc("2026-01-03T09:00:00+00:00"), None, 5000.0, "count")])
+    now = {"day": TODAY}
+    svc = EngineGameService(db, rules_file, "Europe/Warsaw", clock=lambda: now["day"])
+    assert svc.recompute().ok
+    # Jan 3 is today: steps arrived, the workout (missing: zero) has no data yet -> ignored
+    as_today = svc.stat_breakdown("STR", TODAY)
+    workout = next(i for i in as_today.inputs if i.metric == "workout")
+    assert workout.contribution == 0 and workout.note == "no data yet today, ignored"
+    assert as_today.daily_score == pytest.approx(50.0)  # 5,000 / 10,000 steps, renormalised
+    # after midnight (no recompute yet), Jan 3 is a past day and uses `missing: zero`
+    now["day"] = TODAY + timedelta(days=1)
+    as_past = svc.stat_breakdown("STR", TODAY)
+    workout = next(i for i in as_past.inputs if i.metric == "workout")
+    assert workout.note == "no data, counts as 0"
+    assert as_past.daily_score == pytest.approx(30.0)  # 0.6 x 50%
+    # a recompute stores the same result
+    assert svc.recompute().ok
+    assert svc.stat_breakdown("STR", TODAY) == as_past
+
+
+# --- fix round 1: buff kinds in history (decision 0006) ----------------------------------------
+
+
+def test_history_reports_buff_kinds(db: SimpleDatabase, svc: EngineGameService) -> None:
+    _seed(db)
+    assert svc.recompute().ok
+    hist = svc.history(TODAY - timedelta(days=1), TODAY)
+    assert hist[0].buffs == ["sleep_deprived"]
+    assert hist[0].buff_kinds == {"sleep_deprived": "debuff"}
+    assert set(hist[1].buff_kinds) == set(hist[1].buffs)
+    assert hist[1].buff_kinds["well_rested"] == "buff"
+    assert hist[1].buff_kinds["stuffy_air"] == "debuff"
+
+
+def test_default_rules_file_is_the_tested_one() -> None:
+    assert "id: momentum" in DEFAULT_RULES_PATH.read_text(encoding="utf-8")
