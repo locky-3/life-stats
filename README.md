@@ -48,9 +48,9 @@ network (for example for iOS Shortcuts).
 2. Fill in only the connectors you use. A connector switches on once all its required fields are set.
 3. `docker compose up -d` (or `make up`) to restart with the new settings.
 
-As soon as one real source is configured, demo mode turns off (`STATQUEST_DEMO=auto`). Demo events that were
-already generated stay in the database; run `make reset` first if you want a clean start (this also resets
-your edited `rules.yaml` to the shipped defaults).
+With `STATQUEST_DEMO=auto`, configuring a real source turns demo mode off. On startup, Statquest removes
+previously generated demo events and recomputes your character. Your real events, manual entries, and
+edited rules are preserved.
 
 | Connector | Mode | What it adds | You need | Setup |
 |---|---|---|---|---|
@@ -210,7 +210,6 @@ Dockerfile, docker-compose.yml, Makefile, .github/workflows/ci.yml
   are planned.
 * **Strava** rotates refresh tokens. The newest one is stored after the next successful pull; if the app stops
   in between, rerun the authorize helper ([docs/connectors/strava.md](docs/connectors/strava.md)).
-* **Demo data stays** in the database when you switch to real sources (see *Bring your own keys*).
 * **Single user, single process.** One DuckDB file and no login, by design.
 
 ## How this repo was built

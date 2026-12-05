@@ -1,10 +1,10 @@
 # Status board
 
-_Last updated: 2026-12-05 19:40 Europe/Warsaw._
+_Last updated: 2026-12-05 final integration._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
-| ws-core | Codex | main | 3 · merged | Demo cleanup `d5012ed`: tests and orchestrator review pass. Required cross-provider review failed to start because Opus reported a usage limit through 23:30 Warsaw time. |
+| ws-core | Codex | main | 3 · merged | Demo cleanup `d5012ed` integrated after tests and orchestrator approval. The user accepted proceeding without the additional review after Opus hit its usage limit. |
 | ws-engine | Claude Opus / Codex review | integration | 3 · integrated | XP-floor amendment complete. Codex and orchestrator approved. |
 | ws-connectors-a | Codex / Claude review | main @07333d3 | 3 · merged | Mock follow-up (decision 0009) merged with Claude and orchestrator approval. |
 | ws-frontend | Claude Opus; Codex takeover | integration | 3 · integrated | Final timestamp correction independently rechecked and approved. |
@@ -16,8 +16,7 @@ The combined candidate (including the pending demo cleanup) passed 513 backend t
 again after the final DevOps correction, with `COMPOSE_PROFILES=mqtt` set and only the isolated app started.
 A fresh-clone Docker run verified the default demo on localhost and confirmed that disabling demo preserved
 a manual entry and edited rules. GitHub-hosted CI was not run and nothing was pushed during this takeover.
-Once the demo cleanup receives cross-provider approval, merge it into integration, update the README switch
-instructions per decision 0012, run the final gate and fast-forward main locally.
+The final release gate runs on the completed integration tree before a local fast-forward to main.
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
