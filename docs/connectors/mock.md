@@ -7,9 +7,12 @@ HRV, coding, commits, pull requests, learning, focus, music, mood, and indoor ai
 
 The demo follows local workdays and weekends, fitness progress, brief illnesses, coding streaks,
 and occasional clusters of short nights and great days. Sleep counts toward the day you wake.
-The demo shows a short sleep ending at local midnight and a workout of at least 30 minutes
-yesterday. These activate the shipped sleep debuff and workout buff from the start of the day.
-When the day rolls over, its sleep entry returns to the seeded historical pattern.
+The first successful sync shows a night under six hours ending four elapsed hours after local
+midnight, or at the sync time if it runs earlier. Every sync that local day keeps the same sleep
+entry. After midnight, the next sync that revisits the install day restores its seeded sleep
+under the same ID. The first sync also guarantees a workout of at least 30 minutes yesterday.
+Later syncs follow the seeded workout schedule. If yesterday was a rest day in that schedule,
+the initial workout remains as a single entry in local history.
 
 No credentials are required. Set `STATQUEST_DEMO=true` to enable the demo or
 `STATQUEST_DEMO=false` to disable it. The default `auto` enables it when there are no other

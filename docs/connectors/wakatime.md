@@ -23,7 +23,7 @@ WakaTime's editor key is for sending activity. Use the personal OAuth token to r
    `https://wakapi.example.com/api/compat/wakatime/v1`. The default is
    `https://wakatime.com/api/v1`.
 
-[Wakapi WakaTime-compatible API](https://github.com/muety/wakapi/wiki/How-to-migrate-from-wakapi.dev-to-self-hosted)
+[Wakapi README](https://github.com/muety/wakapi#readme)
 
 For either provider, include `wakatime` if you use the `STATQUEST_CONNECTORS` allowlist, then
 restart Statquest and sync from the Connectors page. The first pull requests up to 90 days of
