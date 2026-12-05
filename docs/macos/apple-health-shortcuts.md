@@ -90,7 +90,8 @@ Automation: *Time of Day*, 12:00, *Run Immediately* (after you are up).
 
 Use **fixed noon-to-noon windows**: the window for today runs from 12:00 yesterday to 12:00 today.
 Consecutive windows touch, so every sleep sample belongs to exactly one window, the one that
-contains its **end time**:
+contains its **end time** (except a sample ending exactly at 12:00:00, which the strict filters
+skip; see below):
 
 | Sample ends | Counts toward |
 |---|---|
@@ -146,7 +147,9 @@ The Mac app does not send sleep itself, but `SleepWindow` in StatquestKit models
 construction, and `swift run StatquestKitChecks` checks the rows above plus every day of 2026 in
 five time zones (each window ends at local 12:00:00 and starts where the previous one ended). As
 with every recipe, a sample ending exactly on 12:00:00 matches neither strict filter: it can be
-skipped, never counted twice.
+skipped, never counted twice. The checks apply both filters strictly, as written in step 5
+(`SleepWindow.counts`), and cover a sample ending exactly at 12:00:00, and one second either side,
+on both clock-change days and an ordinary day.
 
 The window ends at 12:00 today, so the total counts toward **today, the day you woke up**, the
 same rule the server applies to imported sleep. The fixed window keeps the identity stable:

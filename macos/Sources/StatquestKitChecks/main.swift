@@ -734,9 +734,10 @@ await harness.run("sleep windows on 29 March 2026 meet at local noon (23-hour wi
     try expectEqual(iso(day.end, warsaw), "2026-03-29T12:00:00+02:00")
     try expectEqual(day.duration, 23 * 3600)
     try expectEqual(next.start, day.end) // the same boundary instant, no overlap
-    // The reviewer's nap ending 12:30 on 29 March: exactly one window (half-open [start, end)).
+    // The reviewer's nap ending 12:30 on 29 March: exactly one window under the guide's
+    // strict filters (End Date is after start and is before end).
     let nap = try instant("2026-03-29T10:30:00Z")
-    let windows = [day, next].filter { $0.start <= nap && nap < $0.end }
+    let windows = [day, next].filter { SleepWindow.counts(sampleEnd: nap, in: $0) }
     try expectEqual(windows, [next])
     // midnight + 12 h, the old recipe, lands at 13:00 on this day; the model must not.
     var calendar = Calendar(identifier: .gregorian)
@@ -755,7 +756,7 @@ await harness.run("sleep windows on 25 October 2026 meet at local noon (25-hour 
     try expectEqual(next.start, day.end)
     // The reviewer's nap ending 11:30 on 25 October is in that day's window, not dropped.
     let nap = try instant("2026-10-25T10:30:00Z")
-    try expectEqual([day, next].filter { $0.start <= nap && nap < $0.end }, [day])
+    try expectEqual([day, next].filter { SleepWindow.counts(sampleEnd: nap, in: $0) }, [day])
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = warsaw
     let midnightPlus12 = calendar.startOfDay(for: nap).addingTimeInterval(12 * 3600)
@@ -779,6 +780,31 @@ await harness.run("consecutive sleep windows tile every day of 2026 in several z
             previous = window
             day = try unwrap(calendar.date(byAdding: .day, value: 1, to: day))
         }
+    }
+}
+
+await harness.run("a sleep sample ending exactly at 12:00:00 is skipped by both strict filters") {
+    // The guide: a sample that ends exactly on a window boundary, to the second, matches
+    // neither *is after* nor *is before*; one second either side lands in exactly one window.
+    let cases: [(String, String)] = [
+        ("2026-03-29T10:00:00Z", "2026-03-29T12:00:00+02:00"), // spring forward, 23 h window ends
+        ("2026-10-25T11:00:00Z", "2026-10-25T12:00:00+01:00"), // fall back, 25 h window ends
+        ("2026-12-05T11:00:00Z", "2026-12-05T12:00:00+01:00"), // an ordinary day
+    ]
+    for (boundaryUTC, local) in cases {
+        let boundary = try instant(boundaryUTC)
+        let before = try unwrap(SleepWindow.window(endingOnDayOf: boundary.addingTimeInterval(-3600), in: warsaw))
+        let after = try unwrap(SleepWindow.window(endingOnDayOf: boundary.addingTimeInterval(86_400), in: warsaw))
+        try expectEqual(iso(before.end, warsaw), local)
+        try expectEqual(after.start, before.end)
+        let windows = [before, after]
+        try expectEqual(windows.filter { SleepWindow.counts(sampleEnd: boundary, in: $0) }, [])
+        try expectEqual(windows.filter { SleepWindow.counts(sampleEnd: boundary.addingTimeInterval(-1), in: $0) },
+                        [before])
+        try expectEqual(windows.filter { SleepWindow.counts(sampleEnd: boundary.addingTimeInterval(1), in: $0) },
+                        [after])
+        // The window start is excluded too (the same instant, seen from the later window).
+        try expect(!SleepWindow.counts(sampleEnd: after.start, in: after))
     }
 }
 
@@ -978,6 +1004,186 @@ await harness.run("a real-time slow history is released near the deadline") {
     let reads = transport.count("GET :8080/api/v1/connectors/spotify/runs")
     try expect(reads >= 2 && reads <= 3, "\(reads) reads")
     try expect(elapsed < .seconds(2), "took \(elapsed)")
+}
+
+print("Follow-up: in-flight history reads are bounded by the sync deadline (round 3)")
+
+/// Runs `body` and reports whether it finished within `limit` of real time; a regression that
+/// never releases then fails the check instead of hanging the run.
+@MainActor
+func finishes(within limit: Duration, _ body: @escaping @MainActor () async -> Void) async throws -> Bool {
+    let done = Box(false)
+    let task = Task { @MainActor in
+        await body()
+        done.update { $0 = true }
+    }
+    let started = ContinuousClock.now
+    while !done.value, ContinuousClock.now - started < limit {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    if !done.value { task.cancel() }
+    return done.value
+}
+
+await harness.run("control: URLSession's own timeout does not stop a trickling response") {
+    // Shows why the transport needs its own bound: the idle timeout restarts with every byte.
+    let server = try TrickleServer(trickle: .milliseconds(150))
+    defer { server.stop() }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 0.6
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let url = try unwrap(URL(string: "http://127.0.0.1:\(server.port)/api/v1/connectors/spotify/runs"))
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 0.6
+    let done = Box(false)
+    let task = Task {
+        _ = try? await session.data(for: request)
+        done.update { $0 = true }
+    }
+    try await Task.sleep(for: .milliseconds(1_500))
+    try expect(!done.value, "URLSession ended a trickling response on its own")
+    try expect(server.trickled >= 5, "only \(server.trickled) bytes trickled")
+    task.cancel()
+    _ = await task.value
+}
+
+await harness.run("the URLSession transport cuts a trickling response off at its total timeout") {
+    let server = try TrickleServer(trickle: .milliseconds(150))
+    defer { server.stop() }
+    let url = try unwrap(URL(string: "http://127.0.0.1:\(server.port)/api/v1/connectors/spotify/runs"))
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 0.6
+    let transport = URLSessionTransport()
+    let started = ContinuousClock.now
+    let outcome = Box<(any Error)?>(nil)
+    // Guarded by real time, so a transport without its own bound fails here instead of hanging.
+    let ended = try await finishes(within: .seconds(3)) {
+        do { _ = try await transport.send(request) } catch { outcome.update { $0 = error } }
+    }
+    let elapsed = ContinuousClock.now - started
+    try expect(ended, "the trickling request was still running after 3 s")
+    let error = try unwrap(outcome.value)
+    try expectEqual((error as? URLError)?.code, .timedOut)
+    try expect(elapsed >= .milliseconds(550) && elapsed < .milliseconds(1_200), "took \(elapsed)")
+    // Bytes kept arriving well within the idle timeout, so only the total bound ended it.
+    try expect(server.trickled >= 2, "only \(server.trickled) bytes trickled")
+    // A normal answer through the same transport still works.
+    let fast = try unwrap(URL(string: "http://127.0.0.1:\(server.port)/api/v1/connectors/spotify/sync"))
+    var post = URLRequest(url: fast)
+    post.httpMethod = "POST"
+    post.timeoutInterval = 0.6
+    let (data, response) = try await transport.send(post)
+    try expectEqual(response.statusCode, 202)
+    try expectEqual(String(decoding: data, as: UTF8.self), #"{"run_id":7}"#)
+}
+
+await harness.run("real transport: Sync now against a trickling history is released at the deadline") {
+    // First history read answers "running" at once; the second trickles forever and must be
+    // cut off when the elapsed budget runs out, not 15 s (or never) later.
+    let server = try TrickleServer(trickle: .milliseconds(150), fastRuns: 1)
+    defer { server.stop() }
+    let address = try unwrap(ServerAddress("http://127.0.0.1:\(server.port)"))
+    let store = Store(server: address, pollInterval: .milliseconds(300), pollAttempts: 1_000,
+                      pollDeadline: .milliseconds(900))
+    let started = ContinuousClock.now
+    store.sync(.spotify)
+    try expect(store.syncing.contains(.spotify))
+    let released = try await finishes(within: .seconds(5)) { await store.settle() }
+    let elapsed = ContinuousClock.now - started
+    try expect(released, "Sync now still busy after 5 s")
+    try expect(store.syncing.isEmpty)
+    try expectEqual(store.syncNotes[.spotify], .unconfirmed(SyncNote.unconfirmedMessage))
+    try expectEqual(server.count("POST /api/v1/connectors/spotify/sync"), 1)
+    try expectEqual(server.count("GET /api/v1/connectors/spotify/runs"), 2)
+    try expect(server.trickled >= 2, "only \(server.trickled) bytes trickled")
+    // Deadline 0.9 s after acceptance; allow the POST and scheduling slack, far below 15 s.
+    try expect(elapsed >= .milliseconds(880) && elapsed < .milliseconds(1_600), "released after \(elapsed)")
+    try expectEqual(server.count("GET /api/v1/health"), 0) // unconfirmed: no reload
+}
+
+/// Fake-time transport that honours the `HTTPTransport` contract: a history read needing
+/// `takes` ends after `min(takes, request.timeoutInterval)` with `URLError(.timedOut)` when
+/// the limit is shorter. Records each history read's timeout.
+func boundedHistory(_ clock: FakeUptime, timeouts: Box<[TimeInterval]>, takes: @escaping @Sendable (Int) -> Duration,
+                    status: Int = 200) -> HandlerTransport
+{
+    HandlerTransport { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":7}"#) }
+        if request.url?.path.hasSuffix("/runs") == true {
+            let read = timeouts.update { $0.append(request.timeoutInterval); return $0.count }
+            let limit = Duration.seconds(request.timeoutInterval)
+            let needed = takes(read)
+            if needed > limit {
+                clock.advance(limit)
+                throw URLError(.timedOut)
+            }
+            clock.advance(needed)
+            return (status, status == 200 ? runJSON(7, "spotify", status: "running") : #"{"detail":"busy"}"#)
+        }
+        return liveAnswer(request)
+    }
+}
+
+await harness.run("injected clock: a final read after 178 s gets 2 s and Sync now is released at 180 s") {
+    // The reviewer's scenario: 178 s pass between the first and second read; the second read
+    // trickles for 21 s. It may only take the 2 s left, so the release is at 180 s, not 199 s.
+    let clock = FakeUptime()
+    let timeouts = Box<[TimeInterval]>([])
+    let transport = boundedHistory(clock, timeouts: timeouts, takes: { $0 == 1 ? .zero : .seconds(21) })
+    let pauses = Box(0)
+    let store = Store(transport: transport, sleep: { pause in
+        clock.sleep(pause)
+        if pauses.update({ $0 += 1; return $0 }) == 1 { clock.advance(.seconds(176)) } // 2 s + 176 s
+    }, uptime: clock.uptime)
+    let start = clock.now
+    store.sync(.spotify)
+    await store.settle()
+    try expect(store.syncing.isEmpty)
+    try expectEqual(store.syncNotes[.spotify], .unconfirmed(SyncNote.unconfirmedMessage))
+    try expectEqual(timeouts.value, [15, 2])
+    try expectEqual(clock.now - start, .seconds(180))
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 0)
+}
+
+await harness.run("injected clock: every history read gets min(15 s, time left), release exactly at 180 s") {
+    // Each read hangs until its timeout (production defaults: 2 s pauses, 180 s deadline).
+    let clock = FakeUptime()
+    let timeouts = Box<[TimeInterval]>([])
+    let transport = boundedHistory(clock, timeouts: timeouts, takes: { _ in .seconds(60) })
+    let store = Store(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    let start = clock.now
+    store.sync(.spotify)
+    await store.settle()
+    try expectEqual(store.syncNotes[.spotify], .unconfirmed(SyncNote.unconfirmedMessage))
+    // Reads start at 0, 17, …, 170 s; the eleventh has only 10 s left.
+    try expectEqual(timeouts.value, Array(repeating: 15, count: 10) + [10])
+    try expectEqual(clock.now - start, .seconds(180))
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 0)
+}
+
+await harness.run("injected clock: a fast run finishing within the budget is still confirmed") {
+    let clock = FakeUptime()
+    let timeouts = Box<[TimeInterval]>([])
+    let reads = Box(0)
+    let transport = HandlerTransport { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":7}"#) }
+        if request.url?.path.hasSuffix("/runs") == true {
+            timeouts.update { $0.append(request.timeoutInterval) }
+            clock.advance(.seconds(1))
+            let read = reads.update { $0 += 1; return $0 }
+            return (200, runJSON(7, "spotify", status: read < 3 ? "running" : "ok", events: 4))
+        }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    store.sync(.spotify)
+    await store.settle()
+    guard case .finished(_, let events) = store.syncNotes[.spotify] else {
+        throw CheckFailure(description: "expected finished, got \(String(describing: store.syncNotes[.spotify]))")
+    }
+    try expectEqual(events, 4)
+    try expectEqual(timeouts.value, [15, 15, 15])
 }
 
 print("\n\(harness.passed) passed, \(harness.failed.count) failed")

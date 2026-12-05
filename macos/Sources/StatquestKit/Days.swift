@@ -140,8 +140,13 @@ extension Array where Element == Metric {
 /// ends are built from calendar date components (year, month, day, hour 12), **not** as
 /// midnight ± 12 hours: on a daylight-saving day midnight + 12 h is 11:00 or 13:00, which makes
 /// neighbouring windows overlap or leave a gap. Built from components, window *D*'s end and
-/// window *D + 1*'s start are the same instant, so every sample end falls in exactly one window
-/// (23 h long on spring-forward days, 25 h on fall-back days).
+/// window *D + 1*'s start are the same instant (23 h long on spring-forward days, 25 h on
+/// fall-back days), so windows neither overlap nor leave a gap.
+///
+/// The recipe selects samples with two **strict** filters (*End Date is after* `Window start`
+/// and *is before* `Window end`; see `counts(sampleEnd:in:)`). A sample end strictly between
+/// two boundaries therefore falls in exactly one window, while one ending exactly on a
+/// boundary (local 12:00:00) falls in none: it is skipped, never counted twice.
 public enum SleepWindow {
     /// Local 12:00 on calendar day `day` (`year`, `month`, `day` components) in `zone`.
     public static func noon(_ day: DateComponents, in zone: TimeZone) -> Date? {
@@ -150,6 +155,12 @@ public enum SleepWindow {
         var parts = DateComponents(year: day.year, month: day.month, day: day.day)
         parts.hour = 12
         return calendar.date(from: parts)
+    }
+
+    /// The guide's sample filter: *End Date* **is after** the window start **and is before**
+    /// its end, both strict (an open interval, unlike `DateInterval.contains`).
+    public static func counts(sampleEnd end: Date, in window: DateInterval) -> Bool {
+        window.start < end && end < window.end
     }
 
     /// The window whose wake-up day is the local calendar day containing `date`.

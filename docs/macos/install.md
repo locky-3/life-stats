@@ -58,10 +58,13 @@ Credentials go into the server's `.env`, never into the app. Restart the server 
 as finished (or failed), and only then reloads, so the numbers you see include the new data. If
 the run has not finished within three minutes, or the history cannot be read, the app says the
 result is not confirmed yet, releases the button and does not reload; reload later with ⌘R. The
-three minutes are measured as elapsed time from the server's acceptance, with slow history
-requests counted against them (polls every 2 s, at most 90; no new poll starts after the
-deadline), so even a server that answers each history read only at the 15-second request timeout
-releases the button within about 3 min 15 s. Changing the server address cancels running syncs
+three minutes are measured as elapsed time from the server's acceptance, with history requests
+counted against them (polls every 2 s, at most 90; no new poll starts after the deadline). Every
+request is limited to 15 seconds in total, and a history read may only use the time left before
+the deadline: a read still running at three minutes is cut off, even when the server keeps
+sending data slowly. So the button is released at most three minutes after the server accepted
+the sync, and at most 3 min 15 s after you pressed it (the request that starts the sync also gives
+up after 15 s). Changing the server address cancels running syncs
 and discards their results; a sync is always sent to the server that was selected when you
 pressed the button, and one that has not been sent yet when you switch is never sent.
 

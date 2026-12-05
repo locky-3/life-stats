@@ -139,8 +139,8 @@ public final class Store {
     // MARK: Sync
 
     /// Starts a manual pull of `source`. Data reloads only after the sync history confirms a
-    /// terminal result for the accepted run, or the poll deadline (about three minutes of
-    /// elapsed time) passes.
+    /// terminal result for the accepted run, or the poll deadline (three minutes of elapsed
+    /// time after the server accepted the sync, a history read still in flight included) passes.
     public func sync(_ source: Source) {
         guard source.isPullable, syncTasks[source] == nil else { return }
         // Bind the work to the server and generation the user pressed *Sync now* for. The task
