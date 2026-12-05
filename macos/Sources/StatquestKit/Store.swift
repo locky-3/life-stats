@@ -139,8 +139,10 @@ public final class Store {
     // MARK: Sync
 
     /// Starts a manual pull of `source`. Data reloads only after the sync history confirms a
-    /// terminal result for the accepted run, or the poll deadline (three minutes of elapsed
-    /// time after the server accepted the sync, a history read still in flight included) passes.
+    /// terminal result for the accepted run within the poll deadline (three minutes of elapsed
+    /// time after the server accepted the sync, a history read still in flight included).
+    /// *Sync now* is released when that result (or the unconfirmed outcome) is known, whatever
+    /// it is; the reload then continues without holding the button.
     public func sync(_ source: Source) {
         guard source.isPullable, syncTasks[source] == nil else { return }
         // Bind the work to the server and generation the user pressed *Sync now* for. The task
@@ -154,8 +156,16 @@ public final class Store {
 
     private func runSync(_ source: Source, client: Client, generation started: Int) async {
         // Only the current generation's task owns the `syncTasks` slot; an old task unwinding
-        // late must not clear a sync the user started on the new server.
-        defer { if generation == started { syncTasks[source] = nil } }
+        // late must not clear a sync the user started on the new server. The slot is released
+        // as soon as the result is known, before the reload; after that the task no longer
+        // owns it (the user may already have started another sync), so it clears it only once.
+        var released = false
+        func release() {
+            guard !released else { return }
+            released = true
+            if generation == started { syncTasks[source] = nil }
+        }
+        defer { release() }
         // A task queued before a server switch starts here already superseded: send nothing.
         guard generation == started, !Task.isCancelled else { return }
         let runId: Int
@@ -184,6 +194,9 @@ public final class Store {
         }
         guard generation == started, !Task.isCancelled else { return }
         syncNotes[source] = note
+        // Sync now is free again here: the reload below can be slow (it has its own request
+        // limits) and must not extend the button's busy time past the poll deadline.
+        release()
         if terminal { await refresh() }
     }
 

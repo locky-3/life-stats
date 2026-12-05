@@ -1186,6 +1186,144 @@ await harness.run("injected clock: a fast run finishing within the budget is sti
     try expectEqual(timeouts.value, [15, 15, 15])
 }
 
+print("Follow-up: button release and absolute deadlines (fix round 1)")
+
+await harness.run("terminal ok at the end of the budget releases Sync now while a slow reload continues") {
+    let clock = FakeUptime()
+    let reload = Gate()
+    let secondRuns = Gate()
+    let posts = Box(0)
+    let transport = HandlerTransport(honorsCancellation: false) { request in
+        if request.httpMethod == "POST" {
+            return (202, posts.update { $0 += 1; return $0 } == 1 ? #"{"run_id":7}"# : #"{"run_id":8}"#)
+        }
+        if request.url?.path.hasSuffix("/runs") == true {
+            if posts.value >= 2 {
+                await secondRuns.wait()
+                return (200, runJSON(8, "spotify", status: "running"))
+            }
+            clock.advance(.seconds(179)) // the terminal result arrives 1 s before the deadline
+            return (200, runJSON(7, "spotify", status: "ok", events: 3))
+        }
+        if request.url?.path == "/api/v1/health" { await reload.wait() } // the reload trickles
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    store.sync(.spotify)
+    try expect(store.syncing.contains(.spotify))
+    try await eventually("reload never started") { await reload.arrivals > 0 }
+    // The result is known and the reload is still running: the button must already be free.
+    try expect(store.syncing.isEmpty, "Sync now still busy during the reload")
+    try expect(store.refreshing)
+    guard case .finished(_, let events) = store.syncNotes[.spotify] else {
+        throw CheckFailure(description: "expected finished, got \(String(describing: store.syncNotes[.spotify]))")
+    }
+    try expectEqual(events, 3)
+    // A new sync can start while the old reload runs, and the old task's end must not clear it.
+    store.sync(.spotify)
+    try expect(store.syncing.contains(.spotify))
+    try await eventually("second sync never polled") { await secondRuns.arrivals > 0 }
+    try expectEqual(store.syncNotes[.spotify], nil)
+    await reload.release()
+    try await eventually("reload never finished") { !store.refreshing }
+    try expectEqual(store.publishedLoads, 1) // the reload still ran and was published
+    try expect(store.syncing.contains(.spotify), "the finished reload ended the second sync")
+    await secondRuns.release()
+    store.setServer(try unwrap(ServerAddress("http://127.0.0.1:9000"))) // ends the polling run
+    await store.settle()
+}
+
+await harness.run("a server switch during the post-sync reload discards it and keeps the slot free") {
+    let reload = Gate()
+    let transport = HandlerTransport(honorsCancellation: false) { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":7}"#) }
+        if request.url?.path.hasSuffix("/runs") == true { return (200, runJSON(7, "spotify", status: "ok")) }
+        if request.url?.port == 8080, request.url?.path == "/api/v1/health" { await reload.wait() }
+        return liveAnswer(request, zone: request.url?.port == 8080 ? "Asia/Tokyo" : "UTC")
+    }
+    let store = Store(transport: transport, sleep: { _ in })
+    store.sync(.spotify)
+    try await eventually("reload never started") { await reload.arrivals > 0 }
+    try expect(store.syncing.isEmpty)
+    store.setServer(try unwrap(ServerAddress("http://127.0.0.1:9000")))
+    await reload.release()
+    await store.settle()
+    try expect(store.snapshot.health?.timezone != "Asia/Tokyo", "A's reload was published for B")
+}
+
+await harness.run("a terminal result read after the poll deadline is unconfirmed (client)") {
+    for status in ["ok", "error"] {
+        let clock = FakeUptime()
+        let transport = HandlerTransport { _ in
+            clock.advance(.seconds(15) + .milliseconds(1)) // the read ends just past the 15 s budget
+            return (200, runJSON(9, "spotify", status: status, events: 1, error: status == "error" ? "boom" : nil))
+        }
+        let client = Client(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+        let error = try await expectThrows {
+            try await client.waitForRun(.spotify, id: 9, interval: .seconds(2), deadline: .seconds(15), attempts: 90)
+        }
+        try expectEqual(error as? ClientError, .syncPending)
+        try expectEqual(transport.requests.count, 1)
+    }
+    // Control: the same read ending exactly at the deadline is still accepted.
+    let clock = FakeUptime()
+    let transport = HandlerTransport { _ in
+        clock.advance(.seconds(15))
+        return (200, runJSON(9, "spotify", status: "ok", events: 1))
+    }
+    let client = Client(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    let run = try await client.waitForRun(.spotify, id: 9, interval: .seconds(2), deadline: .seconds(15), attempts: 90)
+    try expectEqual(run.eventsIngested, 1)
+}
+
+await harness.run("a terminal result after the poll deadline leaves Sync now free, unconfirmed, with no reload") {
+    let clock = FakeUptime()
+    let transport = HandlerTransport { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":7}"#) }
+        if request.url?.path.hasSuffix("/runs") == true {
+            clock.advance(.seconds(181))
+            return (200, runJSON(7, "spotify", status: "ok", events: 5))
+        }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    store.sync(.spotify)
+    await store.settle()
+    try expect(store.syncing.isEmpty)
+    try expectEqual(store.syncNotes[.spotify], .unconfirmed(SyncNote.unconfirmedMessage))
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 0)
+}
+
+await harness.run("the transport deadline discards a response that finishes just after it") {
+    let clock = ContinuousClock()
+    // The timer never fires (the situation a late timer produces); the operation ignores the
+    // deadline and answers 40 ms after it. The answer must not count.
+    let never: @Sendable (ContinuousClock.Instant) async throws -> Void = { _ in try await Task.sleep(for: .seconds(60)) }
+    let deadline = clock.now.advanced(by: .milliseconds(60))
+    let error = try await expectThrows {
+        try await URLSessionTransport.bounded(until: deadline, clock: clock, timer: never) {
+            try? await Task.sleep(for: .milliseconds(100))
+            return "late"
+        }
+    }
+    try expectEqual((error as? URLError)?.code, .timedOut)
+    // Controls: an answer well inside the deadline is returned; so is one on the real timer.
+    let early = try await URLSessionTransport.bounded(
+        until: clock.now.advanced(by: .seconds(5)), clock: clock, timer: never
+    ) { "early" }
+    try expectEqual(early, "early")
+    let started = clock.now
+    let hung = try await expectThrows {
+        try await URLSessionTransport.bounded(until: started.advanced(by: .milliseconds(200)), clock: clock) {
+            try await Task.sleep(for: .seconds(60))
+            return "never"
+        }
+    }
+    try expectEqual((hung as? URLError)?.code, .timedOut)
+    let elapsed = clock.now - started
+    try expect(elapsed >= .milliseconds(200) && elapsed < .milliseconds(450), "timer fired after \(elapsed)")
+}
+
 print("\n\(harness.passed) passed, \(harness.failed.count) failed")
 if !harness.failed.isEmpty {
     print("Failed: " + harness.failed.joined(separator: ", "))

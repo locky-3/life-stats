@@ -75,12 +75,48 @@ Mutation sensitivity (each mutation applied in place, then restored and verified
   exception, and the checks paragraph says the strict filters and the boundary case are
   covered.
 
+## 3. Fix round 1 (review `macos-app-followup-by-codex.md`, 2 blocking)
+
+**Finding 1: Sync now stayed busy during the post-sync reload.** `Store.runSync` now releases
+the `syncTasks` slot as soon as the note is known (terminal or unconfirmed), before
+`await refresh()`. The reload still runs and is published only by the generation-guarded
+`drain()`. Because the user can start a new sync while the old task is still reloading, the task
+clears the slot at most once (a `released` flag) and only for its own generation, so its end
+cannot clear the newer sync. `docs/macos/install.md` now says the bound (3 min after acceptance,
+3 min 15 s after the press) holds for **every** outcome and covers the button only; the reload
+continues in the background.
+
+**Finding 2: a response could be accepted after the total timeout.**
+- `URLSessionTransport.send` fixes an absolute `ContinuousClock` deadline when it starts. The
+  timer is `Task.sleep(until:tolerance: .zero, clock:)`, and the shared `bounded(until:...)`
+  discards a result that completed at or after the deadline (`URLError(.timedOut)`).
+- `waitForRun` checks the deadline right after each history read, before looking at the run: a
+  terminal `ok` or `error` read that completes past the deadline ends the loop as
+  `syncPending` (unconfirmed). A read ending exactly at the deadline is still accepted.
+
+New checks (69 in total, 5 added):
+- Terminal `ok` 179 s into the budget plus a reload held on a gate: `syncing` is empty and
+  `refreshing` is true while the reload is blocked; the finished note is visible; a second sync
+  started during the reload is not cleared when the old reload finishes; the reload is published.
+- Server switch during the post-sync reload: A's result is not published for B.
+- `waitForRun`: terminal `ok` and `error` reads ending 1 ms past a 15 s budget give
+  `syncPending` after one read; a read ending exactly at 15 s is accepted.
+- Store: terminal `ok` read at 181 s gives the unconfirmed note, a free button, no reload.
+- `bounded`: a timer that never fires plus an operation answering 40 ms after the deadline
+  gives `.timedOut`; an early answer is returned; a hung operation on the real timer times out
+  between 200 and 450 ms.
+
+Mutations (applied in place, then restored): releasing after the reload fails 2 checks; dropping
+the transport's post-deadline check fails 1; dropping the `waitForRun` check fails 2. Removing
+`tolerance: .zero` is **not** detected: timer coalescing is not deterministic in a check, so the
+zero tolerance rests on the reviewer's reproduction and the code comment.
+
 ## Gate (real results, Apple Swift 6.4.2, `/Library/Developer/CommandLineTools`, no Xcode)
 
 - `swift build -c release`: Build complete. Only the existing CLT linker search-path warnings
   appeared.
-- `swift run StatquestKitChecks`: **64 passed, 0 failed** in 5 sequential runs. A further run
-  with three copies of the binary at once was also 64/0, and all three exited 0.
+- `swift run StatquestKitChecks`: **69 passed, 0 failed** (64 before fix round 1) in 5 sequential
+  runs. A further run with three copies of the binary at once was also 69/0.
 - `./build-app.sh`: built `dist/Statquest.app`. `codesign --verify --strict dist/Statquest.app`
   passed and `plutil -lint` reported OK.
 - `gitleaks detect --no-banner` at the root, run after committing this branch: no leaks found.

@@ -26,24 +26,47 @@ public final class URLSessionTransport: NSObject, HTTPTransport, URLSessionTaskD
 
     /// URLSession's own request timeout is an *idle* timeout: it restarts whenever data
     /// arrives, so a response trickling one byte at a time could run indefinitely. The
-    /// request is therefore raced against a timer of `request.timeoutInterval` and cancelled
-    /// when the timer wins, which bounds its total duration.
+    /// request is therefore bounded by an absolute monotonic deadline of
+    /// `request.timeoutInterval`, fixed when `send` starts (see `bounded`).
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let limit = Duration.seconds(request.timeoutInterval)
-        return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse)?.self) { group in
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(request.timeoutInterval))
+        return try await Self.bounded(until: deadline, clock: clock) {
+            let (data, response) = try await self.session.data(for: request, delegate: self)
+            guard let http = response as? HTTPURLResponse else { throw ClientError.invalidResponse }
+            return (data, http)
+        }
+    }
+
+    /// Runs `operation` against an absolute deadline on `clock`. If the timer wins, the
+    /// operation is cancelled and the call throws `URLError(.timedOut)`. A result that
+    /// completed at or after the deadline is discarded as well: the timer and the operation
+    /// race, and a late result must never count as an answer within the limit.
+    ///
+    /// The default timer sleeps until the instant with zero tolerance. A default-tolerance
+    /// sleep may fire late (macOS coalesces timers by about 10% of the interval), which let a
+    /// response through after its total timeout. Checks inject a timer that never fires.
+    public static func bounded<T: Sendable>(
+        until deadline: ContinuousClock.Instant,
+        clock: ContinuousClock = ContinuousClock(),
+        timer: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T?.self) { group in
+            group.addTask { try await operation() }
             group.addTask {
-                let (data, response) = try await self.session.data(for: request, delegate: self)
-                guard let http = response as? HTTPURLResponse else { throw ClientError.invalidResponse }
-                return (data, http)
-            }
-            group.addTask {
-                try await Task.sleep(for: limit)
+                if let timer {
+                    try await timer(deadline)
+                } else {
+                    try await Task.sleep(until: deadline, tolerance: .zero, clock: clock)
+                }
                 return nil
             }
             // Whichever finishes first decides; the other one is cancelled (an unfinished
             // URLSession task is cancelled with it).
             defer { group.cancelAll() }
             guard let first = try await group.next(), let result = first else { throw URLError(.timedOut) }
+            guard clock.now < deadline else { throw URLError(.timedOut) }
             return result
         }
     }
@@ -194,6 +217,9 @@ public struct Client: Sendable {
                 try Task.checkCancellation()
                 continue
             }
+            // A read that completed after the deadline is not an answer within the budget,
+            // even when it shows a terminal run: report it as unconfirmed.
+            guard uptime() - started <= deadline else { break }
             guard let run = history.first(where: { $0.id == id }) else { continue }
             switch run.status {
             case "ok": return run
