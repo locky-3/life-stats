@@ -1,237 +1,151 @@
-# Review: ws-connectors-b by claude (round 1)
+# Review: ws-connectors-b by claude (round 2)
 
-Reviewed `feat/ws-connectors-b` at head `6c74a7d` (author: Codex). The review branch is `review/ws-connectors-b-claude`.
-I read CONTRACTS.md, `contracts.py`, `api/schemas.py`, `_RULES.md`, the brief, the report, and decision 0007. Batched
-imports and a credential store are deferred, so this review does not ask for them.
+I reviewed `feat/ws-connectors-b` at head `372c332`. The author is Codex. It was rebased onto `main`, which includes
+ws-core and ws-connectors-a. The review branch is `review/ws-connectors-b-claude`, recreated from that head.
 
-## Summary
+## Round 1 (summary)
 
-The workstream is solid. The XML hardening, ZIP limits, streaming parse, OAuth secret handling, Strava rate-limit and
-resume logic, and the MQTT reconnect and downsampling loop are all good. On a synthetic 892 MB export, the Apple Health
-importer peaked at about 209 MiB RSS and finished in 11 s off the event loop. Three defects affect real-world data
-correctness, all in Apple Health:
+Round 1 was at head `6c74a7d` and ended in REQUEST_CHANGES. Three findings were major:
 
-1. Sleep sessions split on Awake bouts. Part of a night can land on the wrong day.
-2. One record with an unexpected unit aborts the whole import.
-3. The documented Shortcuts flow double-counts steps for Apple Watch owners.
+- **M1:** Apple Health sleep split on Awake bouts, so part of a night landed on the wrong day.
+- **M2:** One record with an unsupported unit or a bad value aborted the whole export import.
+- **M3:** The documented Shortcuts flow double-counted steps for Watch and iPhone owners.
 
-I added two `xfail(strict=True)` tests that demonstrate #1 and #2.
+The orchestrator agreed with all three. It also made the Spotify local-file finding (m3) required, which made four
+required fixes. My two `xfail(strict=True)` tests demonstrated M1 and M2.
 
-## Check results (run by me)
+## Summary (round 2)
 
-On the branch head, in `backend/`, after `uv sync`:
+All four required fixes are in place and correct. I found no new defects. The rebase left ws-connectors-a and the
+frozen contracts intact. I added 6 regression tests for the edge cases asked about in this round. They all pass on the
+author's code without changes.
+
+## Check results (run by me, `backend/`, Python 3.12.16 via uv)
 
 ```text
-uv run ruff check .            All checks passed!
-uv run ruff format --check .   23 files already formatted (24 with my test file)
-uv run mypy                    Success: no issues found
-uv run pytest                  55 passed (with my tests: 55 passed, 2 xfailed)
-gitleaks detect --no-banner --redact   145 commits scanned, no leaks found
+uv sync --locked                       OK
+uv run ruff check .                    All checks passed!
+uv run ruff format --check .           52 files already formatted (51 + my test file)
+uv run mypy                            Success: no issues found in 33 source files
+uv run pytest                          221 passed, 2 warnings (215 at the author's head + my 6)
+gitleaks detect --no-banner --redact   no leaks found
+git diff --check main...feat           clean
 ```
 
-Integration smoke test: I ran a no-commit merge of the current `integration` branch (ws-core merged) into this head.
-ruff and mypy were clean and `pytest` showed 203 passed. I then aborted the merge, so nothing was committed. Core calls
-`handle_push` and `pull` the way these connectors expect. It persists `PullResult.state` only on success, which matches
-the Strava note in decision 0007.
+The 2 warnings are dependency deprecations: FastAPI's OpenTelemetry import and Starlette's HTTPX test client.
 
-Ownership (`git diff --stat main...feat/ws-connectors-b`): every file is under the owned connector, test and doc paths,
-plus this workstream's report and two proposals. No contract files were touched and no dependencies were added. OK.
+### Rebase and ownership
 
-## Measurements (synthetic data only)
+- **Branch base.** `main` advanced by one commit after the rebase, `a79fecd`, which touches only an agents status file.
+  The merge base is `35f47b4`.
+- **Frozen files.** `git diff main feat/ws-connectors-b` shows nothing for `CONTRACTS.md`, `contracts.py`, `api/`,
+  `core/` (registry included), `pyproject.toml` or `uv.lock`.
+- **Ownership.** `git diff --stat main...feat/ws-connectors-b` lists only owned paths: the four connector packages,
+  their tests and docs, this workstream's report and proposals, and this review.
+- **Discovery.** `discover_connectors()` returns all nine connectors: `apple_health`, `github`, `manual`, `mock`, `mqtt`,
+  `spotify`, `strava`, `wakatime` and `webhook`. ws-connectors-a's tests pass unchanged.
 
-To check memory and event-loop blocking, I wrote a generator in the scratchpad (not committed). It produces a realistic
-export:
+### No tests were weakened
 
-- a DTD;
-- Watch and iPhone steps and distance every 5 min;
-- active energy;
-- a HeartRate record every minute with a `MetadataEntry` child (unmapped, but this is what dominates real exports);
-- daily resting HR;
-- Watch sleep stages with Awake bouts;
-- `&lt;`-escaped `device` strings, as Apple writes them.
+I diffed `backend/tests` from my round-1 review commit (`ceb3411`) to the head. Two old assertions were removed, and
+both were replaced by stricter ones:
 
-| input | records | events | time | peak RSS | longest event-loop stall |
-|---|---|---|---|---|---|
-| 296 MB XML (1 year) | ~2.1 M | 28,105 | 3.6 s | 95 MiB | 140 ms |
-| 892 MB XML (3 years) | ~6.3 M | 84,700 | 11.2 s | 209 MiB | 0.3–2.0 s (varies by run) |
-| same, as 34 MB `export.zip` | | 84,700 | 11.2 s | 209 MiB | 45 ms |
+- **Sleep fixture.** The `(45)` and `(300)` sessions became a single session of `345` ending `04:00Z`. This is the
+  intended M1 behaviour, and the old expectation encoded the bug.
+- **Unsupported-unit test.** `("steps", 500) in events` became an exact `== [("steps", 500)]`, with four malformed
+  records and a check on the log message. My original `Cal` example moved into a separate conversion test, because
+  `Cal` is now supported.
 
-Memory stays flat with respect to XML size: the tree is discarded as it streams, and dense samples collapse to
-hour × type buckets. Peak memory is the normalized event list, as decision 0007 expects. The parse runs in
-`asyncio.to_thread` (`apple_health/__init__.py:266`), so the loop is not blocked outright. GIL contention still causes
-stalls of up to about 1 s on the bare 892 MB XML (minor, see m1).
+The two xfail markers are gone. My M1 test also asserts exactly one event now. No connector test has a skip or xfail
+marker.
+
+## Verification of required fixes
+
+**1. Sleep grouping: fixed.** (`apple_health/__init__.py:134-161`)
+
+- Segments are sorted by start. A new session starts only when `start - session_end > 2 h`, so the 2-hour limit is
+  inclusive and tested.
+- The asleep total adds only `end - max(start, session_end)`, which is a correct union over sorted intervals.
+- InBed and Awake records are filtered out before grouping, at `:174`.
+- `ts` is the first asleep start and `end_ts` is the last asleep end, so core anchors the whole session to the wake day.
+
+I probed further and added tests for each case:
+
+- Two consecutive nights stay separate, at 480 minutes each, on their own wake days.
+- An afternoon nap stays a separate 30-minute session on the same day.
+- iPhone `Asleep` plus Watch stages that overlap, with InBed 22:00–08:00 and an Awake bout, give exactly the union,
+  22:30–07:00 = 510 minutes. InBed does not extend the session.
+- A night across the spring DST change counts real minutes: 120 + 240 = 360.
+
+The docs describe the rule accurately.
+
+**2. Malformed records: fixed.** (`:177-208`, `:196-201`, `:259-262`)
+
+- Per-record `KeyError`, `ValueError` and `OverflowError` are caught inside the loop and counted. One warning reports
+  only the count.
+- `DefusedXmlException`, `ParseError`, root and depth `PayloadError`, ZIP errors and truncated XML are raised by the
+  iterator, outside the per-record `try`, so they still reject the upload. The new `test_malformed_xml_still_rejects…`
+  test covers this.
+- `Cal` (1.0), `cal` (0.001) and `yd` (0.9144) are added and tested.
+- The new overflow guards keep `hour + HOUR` and the bucket sums from crashing later on absurd input.
+
+**3. Shortcuts double counting: fixed.** (`:276-298`, docs "Send steps from iOS Shortcuts")
+
+- For `aggregate: true`, the ID is `sha256(["shortcut-total", type, start_utc, end_utc])`, with no value.
+- `_time` normalises every boundary to UTC before hashing. My parametrised test shows the same local day produces one ID
+  whether it is written as `+01:00`, `Z`, naive (interpreted in `STATQUEST_TIMEZONE`) or `+0100`. The same holds on
+  23-hour and 25-hour DST days.
+- The author's DuckDB test shows a resent total replaces the old one through `upsert_events`, and the next day's total
+  stays separate.
+- Steps are start-anchored, so a total for local midnight to midnight lands on the correct day.
+- `aggregate` is `StrictBool`. A string `"true"` gets a clear 400 instead of silently falling back to raw-sample IDs.
+
+The guide is clear enough for a new user:
+
+- It warns about iPhone + Watch summing.
+- It offers a single-source sum, or manual entry of Health's combined total.
+- It fixes `end` to the start of today, so repeated runs keep the same boundaries.
+- It covers the raw-to-aggregate overlap trap.
+
+**4. Spotify local files: fixed.** (`spotify/__init__.py:34-40`, `:104-111`)
+
+- A track whose `id` is null or missing validates as `UnidentifiedTrack` and is skipped.
+- `newest` is now updated for every play before the `played_ms > after` filter, so the cursor advances past skipped
+  local plays. The test asserts this. A malformed track that has a string `id` still fails both union arms and raises,
+  which is correct.
 
 ## Findings
 
-### Blocker
+### Blocker / Major
 
 None.
 
-### Major
-
-**M1. Apple Watch Awake bouts split a night into several sessions, and a pre-midnight piece is anchored to the wrong
-day.** (`backend/statquest/connectors/apple_health/__init__.py:123-133`, `:145-152`)
-
-`_sleep_events` merges only overlapping or touching asleep ranges, and Awake/InBed records are dropped before merging.
-A modern Watch export records Awake segments between stages almost every night, so one night becomes 2–6 `sleep`
-events. Sleep is end-anchored (CONTRACTS §3.1: "a night's sleep counts toward the day you wake up"). Any session that
-ends before local midnight therefore goes to the previous day.
-
-Scenario: asleep 22:30–23:50, Awake 23:50–00:05, asleep 00:05–07:00 (Europe/Warsaw). Today Feb 1 gets 80 min and Feb 2
-gets 415 min. The correct result is 495 min on Feb 2.
-
-The default `sleep_deprived` debuff (`sleep < 360`) and the `well_rested` streak then misjudge both days, and VIT's
-sleep input is wrong. The fixture already shows the split: the 04:15 REM segment comes out as a separate 45-min
-"session". My synthetic export produced 4 sleep events per night.
-
-Demonstrated by
-`tests/connectors/apple_health/test_review_claude.py::test_night_with_awake_bout_before_midnight_counts_toward_wake_day`
-(xfail strict).
-
-Fix: group asleep segments into sessions that bridge gaps up to a tolerance (for example ≤ 60–90 min, or bounded by the
-enclosing InBed range). Emit one event per session with `ts` = first asleep start and `end_ts` = last asleep end. Set
-`value` to the union of asleep minutes, not end − start. Document the rule in `docs/connectors/apple_health.md`.
-
-**M2. One record with an unsupported unit, bad number or inverted interval aborts the entire multi-GB import.**
-(`apple_health/__init__.py:95-96`, `:148`, `:157`, `:166`, `:226-227`)
-
-`UNIT_FACTORS[kind][unit]` raises `KeyError` on any unit not in the table. `_interval` raises on `endDate < startDate`,
-and `float()` raises on a non-numeric value. `_read_export` turns any of these into
-`PayloadError("Apple Health export contains an invalid supported record")`, which rejects the whole upload with no hint
-of which record or unit failed.
-
-Real exports carry records written by many third-party apps. Plausible units the table lacks include `Cal` (the unit
-string of `HKUnit.largeCalorie()`, Health's "Calories" setting), `cal`, `kcal`-equivalent variants, and `yd` for
-distance. I could not confirm from a public source which unit strings Apple's exporter writes, so I don't claim `Cal`
-appears in every US export. Either way, it takes one such record among millions to make the import impossible, and the
-user cannot fix their export.
-
-Demonstrated by `test_review_claude.py::test_one_unsupported_unit_does_not_abort_the_whole_import` (xfail strict).
-
-Fix: skip unconvertible records (and optionally count them in a log line without values), rather than failing the
-import. Add `Cal` → 1.0, `cal` → 1/1000 and `yd` → 0.9144 to `UNIT_FACTORS`. Keep `PayloadError` for structural
-problems: not HealthData, entities, a broken ZIP.
-
-**M3. The documented Shortcuts flow double-counts steps (and sleep) for anyone with an Apple Watch.**
-(`docs/connectors/apple_health.md` "Send steps from iOS Shortcuts", `apple_health/__init__.py:241-253`)
-
-**Find Health Samples** returns the raw samples from every source. The iPhone and the Watch each write overlapping step
-samples, and the Health app deduplicates them only in its own totals. The documented shortcut posts every sample. Each
-sample gets its own ID, and `ShortcutSample` has no `source` field, so the connector cannot apply the per-source hourly
-dedup that the XML path uses (`:167-170`). Daily steps come out roughly 1.5–2× too high. The same applies to sleep stages
-pushed from both sources.
-
-Fix (either is fine):
-
-- (a) docs: tell users to add a **Source** filter in Find Health Samples, or to send one aggregated sample per period.
-  A Shortcuts "Statistics"-style sum from Health is already deduplicated. Warn about Watch + iPhone duplication
-  explicitly.
-- (b) code: accept an optional `source` per sample and reuse the XML path's per-source/hour max for
-  `steps`/`distance`/`active_energy` and the sleep union.
-
 ### Minor (suggestions, not required)
 
-- **m1. Event-loop stalls during big imports.** The XML parse holds the GIL in long stretches. On a bare 892 MB XML the
-  API loop stalled for 0.3–2 s several times (the ZIP path stalled less, at 45 ms). This is acceptable for v1. Consider
-  `sys.setswitchinterval` or a process pool later, and mention in the docs that the UI may be sluggish during an import.
-- **m2. Shortcuts values are not range-checked.** `{"type":"steps","value":-500}` or `mood: 42` is accepted
-  (`:241-253`). The XML path rejects negatives in `_quantity`. Add `value >= 0` and `1 ≤ mood ≤ 5`.
-- **m3. Spotify local files.** For local files the Web API returns `track.id: null` (`is_local: true`). `Track.id: str`
-  (`spotify/__init__.py:28`) then fails validation and the whole pull raises "invalid play history". The pull keeps
-  failing while that play is in the window, and plays can be lost when it scrolls out. Skip items with `id is None`, or
-  fall back to `played_at` alone for the ID.
-- **m4. Spotify refresh-token rotation.** Spotify's refresh response may include a new `refresh_token`. Today it is
-  ignored. Spotify keeps the old token valid in the non-PKCE flow, but persisting it like Strava does (or documenting
-  that it's ignored) would be more robust.
-- **m5. Spotify cursor precision.** `int(end_ts.timestamp() * 1000)` (`spotify/__init__.py:104`) can round down by 1 ms,
-  so the newest play is re-fetched on the next pull. That's harmless because IDs are idempotent. `round()` would be
-  cleaner.
-- **m6. MQTT TLS needs a system-trusted CA.** It uses `ssl.create_default_context()` with no option for a custom CA file,
-  so the common self-signed home-broker case needs the CA installed in the container. The docs say this. A
-  `STATQUEST_MQTT_CA_FILE` setting would be a nice follow-up.
-- **m7. Changed sleep-session IDs.** The XML sleep-session ID hashes the merged interval. If a later export extends a
-  session (for example, a source syncs late), the old session row stays next to the new one. The docs mention this.
-  Once M1 bridges gaps this becomes more likely, so consider anchoring the ID on the wake date
-  (`hash(SLEEP_TYPE, local end date)`) so re-imports overwrite.
+- **m1. An evening nap within 2 h of bedtime is merged into the night.** Example: a nap 20:00–20:30, then sleep from
+  22:00. The 30 minutes count toward the next day's sleep. This follows from the requested gap rule, and the docs state
+  the rule. Mentioning naps explicitly in the docs would help.
+- **m2. Shortcuts sleep is undocumented.** The guide covers steps only. A user who sends raw sleep stage samples gets
+  one end-anchored event per sample, which brings back the round-1 split and the Watch + iPhone overlap for sleep.
+  Suggest one sentence: send sleep as one `aggregate: true` sample per night, with `start` at bedtime and `end` at wake
+  time.
+- **m3. Shortcuts step 2 is terse.** It does not name the actions that build "start of yesterday" and "start of today".
+  Naming them would help first-time Shortcuts users: **Date**, **Adjust Date** › *Get Start of Day*, and **Format Date**
+  › *ISO 8601*.
+- **m4. Carry-overs from round 1.** These are still open and remain optional:
+  - Spotify refresh-token rotation.
+  - `int()` rounding of the cursor in milliseconds, which is harmless.
+  - An MQTT custom CA file setting.
+  - Sleep-session IDs that hash boundaries. A late-syncing source that extends a night leaves the old row in place.
+    This is more likely now that gaps are bridged. The docs mention it.
 
-### Verified OK (specific asks)
+## Tests added by this review
 
-**Apple Health XML security.** `defusedxml.ElementTree.iterparse(forbid_dtd=False, forbid_entities=True,
-forbid_external=True)`. Apple's internal DTD (ELEMENT/ATTLIST) is accepted. Any `<!ENTITY>` is rejected, including
-internal billion-laughs entities and parameter entities, which go through `EntityDeclHandler`. External references are
-also rejected (tested). The root must be `HealthData`, nesting is capped at 64, and only depth-2 `Record`/`Workout` are
-read. That makes it correct to skip nested `Correlation` children (BP/food) and `ActivitySummary`.
+`backend/tests/connectors/apple_health/test_review_claude_round2.py` (6 tests, all passing):
 
-**Apple Health streaming.** Each depth-2 element is removed from the root and cleared after use, so the tree stays empty
-(see the measurements).
+- consecutive nights and an afternoon nap stay separate;
+- overlapping sources count once, and InBed and Awake are excluded;
+- a night across a DST change counts real minutes;
+- a resent period total keeps its ID across offset, UTC, naive and basic-offset forms, and on both DST days.
 
-**Apple Health ZIPs:**
-
-- Only `apple_health_export/export.xml` is opened, and it must appear exactly once.
-- Absolute, `..`, backslash, colon and NUL names are rejected.
-- `file_size` is capped at 8 GiB and the compression ratio at 250:1.
-- `ZipExtFile` stops at the declared `file_size` and CRC-checks, so a lying header cannot inflate output beyond
-  `file_size`.
-- The upload temp file is not deleted (tested).
-
-**Apple Health parsing.** Apple's `YYYY-MM-DD HH:MM:SS +ZZZZ` dates parse with `fromisoformat` (3.12). Naive Shortcuts
-times fall back to `STATQUEST_TIMEZONE`. Hour buckets are computed in local time, so DST fall-back keeps two distinct UTC
-hours, and +05:30 zones work. kJ, km and mi conversions are tested.
-
-**Shortcuts webhook.** It inherits core's Bearer auth and 5 MB cap and enforces its own 5 MiB cap. IDs are deterministic
-(type, interval and value), so re-posting the same samples is idempotent. Sleep pushed with `end` is end-anchored
-through `end_ts`.
-
-**Strava:**
-
-- The rotated refresh token is kept in memory and in `state`. A credential fingerprint resets state when the user
-  re-authorizes.
-- `X-RateLimit-*` and `X-ReadRateLimit-*` quarter and daily windows are honoured, and paused pagination resumes from
-  `after/before/page`.
-- 429 is handled through `Retry-After`, with the retry time held in memory.
-- Backfill is capped at 90 days, with a 24 h late-upload replay. IDs use the `<id>:<kind>` form.
-- Activity names and GPS are not stored. Secrets never appear in errors (`from None` and fixed messages, tested with a
-  provider body).
-
-**Spotify:**
-
-- Basic-auth refresh, `after` cursor in milliseconds, at most 50 plays, and `next`-link validation against the expected
-  URL with repeated-cursor detection.
-- The authorize helpers bind 127.0.0.1 only, check `state` with `compare_digest`, suppress request logging (the code is
-  in the URL), and print the token without writing it to disk.
-
-**MQTT:**
-
-- Literal topics only (no `+`/`#`), with unique mappings.
-- Payloads are capped at 4 KiB, NaN, inf, out-of-range values and bools are rejected, and JSON is limited to known
-  kinds.
-- Readings average per topic, kind and minute, with ID `topic:kind:minute` (≤ 241 chars). A 2-second publisher yields
-  1 event per minute per kind.
-- Completed minutes flush every 5 s in batches of ≤ 100.
-- When the broker is down at startup, the connector backs off exponentially from 1 to 60 s, resetting after a
-  connection that lasted 60 s or more. `stop` is honoured promptly, and the partial minute is flushed on stop.
-- The password field is `repr=False` and logs never include payloads or credentials.
-- Retained messages are skipped. Brokers clear the retain flag on live delivery for MQTT 3.1.1, so this only drops the
-  stale replay on subscribe.
-
-**Manual entry.** The `manual` connector belongs to ws-connectors-a, and this branch does not touch it. Nothing in
-ws-connectors-b changes manual-entry behaviour.
-
-**Required tests (brief).** respx tests cover token refresh, pagination, cursor, 401 and 429 for both OAuth
-connectors. Apple Health has tests for the DTD fixture, sleep overlap merge, units, ZIP, ZIP-bomb ratio, traversal, XXE,
-the ≥ 50 MB tracemalloc case (< 8 MiB peak) and Shortcuts. MQTT has pure-function tests and a fake-client stream test.
-Nothing touches the network.
-
-**Docs.** All four docs cover what each connector collects, setup, env vars, privacy and troubleshooting. The Strava doc
-covers the rotated-token recovery that decision 0007 requires, and the MQTT doc has the ESPHome SCD40 example. M3 needs
-a doc change.
-
-VERDICT: REQUEST_CHANGES
-1. M1: Group Apple Health asleep segments into one session per night, bridging short Awake/gap periods, so the whole
-   night is end-anchored to the wake day. Make `test_night_with_awake_bout_before_midnight_counts_toward_wake_day` pass
-   and remove its xfail.
-2. M2: Don't abort an export import because one record has an unsupported unit or an invalid value or interval. Skip it
-   (and add `Cal`, `cal` and `yd` conversions). Make `test_one_unsupported_unit_does_not_abort_the_whole_import` pass and
-   remove its xfail.
-3. M3: Fix the Shortcuts double counting for Watch and iPhone, either by changing the documented shortcut (Source filter
-   or deduplicated aggregate) or by accepting an optional per-sample `source` and deduplicating as the XML path does.
+VERDICT: APPROVE
