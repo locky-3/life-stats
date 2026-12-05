@@ -75,3 +75,61 @@ gitleaks detect --no-banner --redact
 1:56PM INF scanned ~357762 bytes (357.76 KB) in 145ms
 1:56PM INF no leaks found
 ```
+
+## Fix round 1
+
+Rebased onto `main` at `d96f978`. The frozen contract files match that revision. The four
+review xfails now run as ordinary regression tests.
+
+- **Mock.** Backfills missed local days from the last successful sync within the 90-day
+  limit. Seeded short nights and great days can cluster, and fitness follows a smooth curve
+  anchored to the first sync date. Today's short sleep ends at local midnight so it is
+  available for the debuff as soon as the day starts. The next sync after rollover restores
+  the seeded historical sleep under the same date-based ID. Yesterday always has a
+  workout of at least 30 minutes. Tests cover the backfill limit, DST, the midnight
+  thresholds, stable IDs on rollover, and the historical patterns.
+- **Webhook and manual.** The webhook dedupe hash includes the receipt timestamp when the
+  input omits `ts`. Stable explicit IDs and hashes for timestamped payloads continue to
+  support idempotent retries. Unknown metric kinds get a clear indexed error. Tests also
+  pin the existing handling of local timestamps at DST transitions.
+- **WakaTime.** Incremental pulls start one local day before the last successful sync,
+  bounded to 90 days. Newest-first requests recover recent summaries when the provider
+  explicitly denies access to a date range. Tests cover missed days, the history bound,
+  402 and 403 range denials, and a denial for today. Hosted account behavior was tested
+  using HTTP fixtures.
+- **GitHub.** Commit searches replay 30 days before the last successful cursor, within the
+  90-day limit. Large searches persist unfinished windows as connector state and resume
+  them on subsequent pulls. The cursor advances to the completed search's upper bound.
+  Search HTTP 422 errors point to the configured username. Tests cover delayed indexing,
+  quota checkpointing, incomplete and unsplittable searches, and secondary rate limits.
+
+The demo sleep ID changed from a timestamp-based ID to a date-based ID. A local database
+seeded by the earlier trial implementation may therefore contain overlapping fictional
+sleep records. Each connector's documentation describes its updated sync and retry behavior.
+Dependencies and proposals added this round: none.
+
+Run the backend gate and repository gitleaks command from the earlier verification section.
+
+```text
+uv sync
+Resolved 96 packages in 3ms
+Checked 96 packages in 2ms
+
+uv run ruff check .
+All checks passed!
+
+uv run ruff format --check .
+25 files already formatted
+
+uv run mypy
+Success: no issues found in 14 source files
+
+uv run pytest
+collected 90 items
+90 passed in 0.68s
+
+gitleaks detect --no-banner --redact
+116 commits scanned.
+scanned ~2085244 bytes (2.09 MB) in 270ms
+no leaks found
+```
