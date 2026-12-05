@@ -30,19 +30,23 @@ ws-devops-docs goes in wave 2 on purpose. By then core/engine/frontend branches 
 agent can read them in sibling worktrees (read-only) to write accurate Dockerfile/e2e, while its
 owned files stay disjoint.
 
-## Mechanics
+## Mechanics (revised 2026-12-05 by the user: T3 Code `delegate_task` instead of headless CLIs)
 
-* Worktrees: `git worktree add ../statquest-<ws> -b feat/<ws>` from `main`.
-* Brief: `.agents/tasks/<ws>.md` (committed on `main` before the worktree is created, so the agent sees it).
-* Launch (background, from the worktree):
-  * claude: `claude -p "<short prompt>" --permission-mode bypassPermissions --output-format stream-json --verbose > .agents/logs/<ws>.log 2>&1`
-  * codex: `codex exec --dangerously-bypass-approvals-and-sandbox -C <worktree> "<short prompt>" > .agents/logs/<ws>.log 2>&1`
-* Monitoring: check log growth and `git log` in each worktree every ~5 min. **No log growth for 20 min,
-  or a visible loop** → kill and relaunch with a "continue from current state" prompt, switching
-  provider if it happens twice.
-* Contract proposals: builders write `.agents/proposals/<ws>-<topic>.md` in their worktree. I read them,
-  decide, record the decision in `.agents/decisions/`, update contracts on `main`, and tell affected agents to rebase.
+* Every builder/reviewer is a **T3 Code child thread** started with `delegate_task`, with an explicit provider + model:
+  * Codex: `providerInstanceId=codex`, model `gpt-6.2-sol`, `reasoningEffort=high`
+  * Claude: `providerInstanceId=claudeAgent`, model `claude-opus-5-5`, `effort=high`
+  * Thread titles: `<ws> · builder · <Provider>` / `<ws> · review · <Provider>`.
+* `isolation: "worktree"`: T3 prepares a separate checkout from the current `main` commit. The child's first step
+  is `git switch -c feat/<ws>`. Briefs are committed to `main` **before** delegating so the worktree contains them.
+* Brief: `.agents/tasks/<ws>.md` + common rules `.agents/tasks/_RULES.md`; the delegated prompt is short and points to them.
+* Monitoring: T3 notifies the orchestrator when a child finishes; no polling. If a child stalls or loops,
+  `task_cancel` it and relaunch (switching provider after a second failure).
+* The status table (workstream | provider/model | branch | phase | doing now) is posted in the orchestrator thread
+  after every launch, finish, review verdict and merge, and mirrored in `STATUS.md`.
+* Contract proposals: builders write `.agents/proposals/<ws>-<topic>.md` on their branch. I decide, record the
+  decision in `.agents/decisions/`, update `main`, and send rebase instructions in a follow-up delegated task.
 * Dependency additions: add-only edits to `backend/pyproject.toml`/`uv.lock`; I resolve lock conflicts at merge.
+* **After every successful merge to `main`: `git push origin main`** (user instruction).
 
 ## Review (Phase 2)
 
@@ -65,7 +69,7 @@ For each branch: all reviewers APPROVE → rebase on `main` → lint/type/tests 
 ## Phase 4
 
 Fresh clone → `docker compose up` → e2e green. README screenshots taken from that run. Remove worktrees, keep
-`.agents/`. **Nothing is pushed** until the user says so.
+`.agents/`. `main` is pushed to `origin` after each successful merge.
 
 ## Known risks
 

@@ -52,3 +52,9 @@ run `python3 -c "print(6*7)" > out.txt`, then `git add -A && git commit`.
 Both modes skip all permission prompts. Agents run only inside their own git worktree
 under `/Users/locky/coding/statquest-<ws>`, briefs forbid touching anything outside it,
 and no secrets exist on this machine for this project (demo mode only).
+
+## Update 2026-12-05: launch via T3 Code `delegate_task`
+At the user's request, agents are no longer launched through the headless CLIs above. They run as T3 Code
+child threads (`delegate_task`, `isolation: "worktree"`). `orchestrator_capabilities` reports these
+child-capable providers: **codex** (`gpt-6.2-sol`, …) and **claudeAgent** (`claude-opus-5-5`, …). Cursor, OpenCode,
+Grok, Antigravity, Kiro, Pi, Muse and fx are present in T3 but disabled. Still 2 providers.
