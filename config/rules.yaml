@@ -37,7 +37,9 @@
 #
 #  ORDER OF EVALUATION for each day, oldest first:
 #    XP rules → quests → buffs → stats → streaks → achievements → level/title
-#  Today counts too, even though the day is not over yet.
+#  Today counts too, even though the day is not over yet. Until a stat input
+#  has data today it is simply ignored (not counted as 0), so your stats
+#  don't drop every morning; past days use the `missing` setting.
 # =============================================================================
 
 version: 1
@@ -71,12 +73,14 @@ character:
 # -----------------------------------------------------------------------------
 #  LEVELING
 #  XP needed to go from level n to n+1 = round(base_xp * growth^(n-1)).
-#  With 100 / 1.15: level 2 at 100 XP, level 5 at ~500 XP, level 10 at ~2,000 XP.
+#  With 100 / 1.2: level 2 at 100 XP, level 5 at ~540 XP, level 10 at ~2,100,
+#  level 20 at ~15,500 and level 30 at ~98,000 XP (most of a year of active days).
+#  A lower `growth` (e.g. 1.15) levels you up much faster.
 #  Per-stat levels use stat_base_xp / stat_growth the same way.
 # -----------------------------------------------------------------------------
 leveling:
   base_xp: 100
-  growth: 1.15
+  growth: 1.2
   stat_base_xp: 50
   stat_growth: 1.12
 
@@ -226,6 +230,17 @@ buffs:
         - not: {metric: workout, op: ">", value: 0, offset_days: 1}
     effects: [{stat: STR, multiplier: 0.85}, {stat: VIT, multiplier: 0.95}]
     reason: "Yesterday: only {value} steps and no workout"
+
+  - id: momentum
+    name: Momentum
+    kind: buff
+    icon: "🔥"
+    description: Worked out for 30 minutes or more yesterday
+    # `offset_days: 1` looks at yesterday, so this buff is already active in
+    # the morning, before today's data has arrived.
+    when: {metric: workout, op: ">=", value: 30, offset_days: 1}
+    effects: [{stat: STR, multiplier: 1.05}, {stat: VIT, multiplier: 1.05}]
+    reason: "Yesterday's {value_hm} workout keeps you going"
 
   - id: runners_high
     name: Runner's High
