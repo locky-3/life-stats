@@ -2,53 +2,46 @@
 
 ## Round 1
 
-At `6466ba8`, the Codex review requested fixes to rules-save sequencing, nested dbt execution, YAML validation, requested-day reads, and numeric boundaries. The orchestrator also requested incomplete-day handling and a positive morning buff. Decisions 0004–0006 specify evaluation semantics, incomplete-day handling, and buff kinds in history.
+At `6466ba8`, the review requested fixes to rules-save sequencing, nested dbt execution, YAML validation, requested-day reads, and numeric boundaries. Decisions 0004–0006 specified evaluator semantics, incomplete-day handling, and buff kinds in history.
 
 ## Round 2
 
-Reviewed `feat/ws-engine` at `c1d9e2c`, based on `main` at `a3560a4`. Decision 0010 is present. The merged core and connectors-a work with the real engine in demo mode. Independent probes reproduced contract violations in the incomplete-day window, requested-day reads, strict version validation, and XP mechanics.
+At `c1d9e2c`, fixes for save sequencing, dbt isolation, YAML validation, and the default morning demo were verified. Five issues remained: empty current-day windows, fallback generation consistency, midnight and far-future reads, integer version validation, and numeric boundaries. Decision 0011 and its amendment set the supported range, comparison tolerance, and XP floor.
 
-### Checks run
+## Round 3
+
+Reviewed `feat/ws-engine` at `0b92862`. Its merge base with current `main` (`5b90a87`) is `1392440`. I separately applied the feature diff to a temporary copy of `main` to test with core, both connector sets, and the mock follow-up. The feature diff applied cleanly. The 26 changed files fall within the owned paths and agent records, and `git diff --check main...feat/ws-engine` passed. The feature diff leaves the frozen API and engine contracts intact.
+
+### Checks
 
 | Check | Result |
-|---|---|
-| `cd backend && uv sync --locked` | Python 3.12.16, 96 packages. DuckDB 2.0.1, dbt-core 1.12.8, and dbt-duckdb 1.11.1 built and tested the models together. |
-| `uv run ruff check .` and `uv run ruff format --check .` | Passed. 52 files already formatted. |
-| `uv run mypy` | Passed on 31 source files. |
-| `uv run pytest` | 390 passed in 30.96 s, including the default-suite performance test. Two dependency deprecation warnings. |
-| `uv run pytest -q -s tests/engine/test_performance.py` | 100,375 events over a year. Cold 1.90 s, warm 0.69 s. Both under 10 s. |
-| `gitleaks detect --no-banner --redact` | 206 commits scanned. Zero leaks found. |
-| `git diff --stat main...feat/ws-engine` and `git diff --check main...feat/ws-engine` | 26 files, all inside workstream paths or agent records. Clean whitespace check. No dependency or frozen contract changes in the feature diff. |
+| --- | --- |
+| `cd backend && uv sync --locked` | CPython 3.12.16 and 96 locked packages. DuckDB 2.0.1, dbt-core 1.12.8, and dbt-duckdb 1.11.1 worked together. |
+| `uv run ruff check .` and `uv run ruff format --check .` | Passed on both trees. 65 files already formatted. |
+| `uv run mypy` | Passed on both trees. 38 source files. |
+| `uv run pytest` | Feature head: 499 passed in 41.23 s. Current `main` plus the engine diff: 508 passed in 40.27 s. Each run reported two dependency deprecation warnings. |
+| `uv run pytest -q -s tests/engine/test_performance.py` | One year, 100,375 events. Recompute took 1.84 s cold and 0.65 s warm, under the 10 s budget. Stored read 0.02 s, first read after midnight 0.09 s, cached read 0.02 s, 9999-12-31 read 0.07 s, and 30-day extension 0.09 s. |
+| `gitleaks detect --no-banner --redact` | 428 commits scanned. Zero leaks found. |
 
-### Round-one verification
+### Required fixes verified
 
-- **Save and recompute.** The same database lock covers atomic replacement and the rebuild, which consumes the saved text. The concurrency test confirms that two saves apply their respective rules in order. With dbt forced to fail, a real `PUT /api/v1/rules` returned HTTP 500, the new YAML was readable, and the previous character name stayed active. The service raises `RulesApplyError`, separate from `RulesValidationError`.
-- **dbt isolation.** The service refuses a same-thread nested call before invoking dbt. A different thread waits for the connection to close. Both the actual database implementation and the locked CPython 3.12 runtime use `RLock._is_owned()`. The representation fallback correctly extracts the owner from the CPython representation tested by the suite. See the portability note below.
-- **Validation.** Malformed constructors, an impossible unquoted date, a lone surrogate, repeated merge keys, unsafe tags, and alias depth and size limits are covered. Numeric strings and booleans in numeric fields are rejected. The schema version still accepts a float, as detailed below.
-- **Requested-day reads.** A day after the stored range has the correct streak state and matching buff and stat modifiers in the ordinary case. A pre-tracking day chooses the first eligible title or “Novice”. The snapshot and fallback problems below remain.
-- **Precision.** The 999-XP boundary at base 1 and growth 1 now enters level 1000 with zero XP into the level. Strict `<` and `>`, relative tolerance for `==`, `<=`, and `>=`, and the 79.998 stat achievement case are covered. The separate `!=`, floor, and cap cases below still disagree with the contract.
-- **Morning demo.** A FastAPI `TestClient` used the real app, a fresh data directory, demo mode, and a frozen Warsaw clock at 08:15 on 2026-12-05. The mock startup pull ingested 16,460 events and recompute covered 90 days. The current sheet had `sleep_deprived` after 5h 39m of sleep and `momentum` after yesterday’s 51-minute workout, plus `stuffy_air`. History reported the correct kind for every active buff ID. All five stat values matched the breakdown and history, agreed with their listed multipliers within display rounding, and stayed within 0–100. With no FOCUS inputs yet, its base was 62.68, matching the prior scores inside the morning window. Growth 1.2 produced level 24 at 37,146 XP, with progress below the next-level cost.
-- **Coverage and ownership.** I compared the engine tests with round one. The changed assertions account for full-precision values, the changed level boundary, and requested-day evaluation, with no deleted or skipped tests. The new assertion for the XP minimum tests the new restriction described below. Decision 0010 keeps the API’s engine-unavailable assertions and injects `NullGameService` explicitly. The existing suite exercises local day anchoring and DST, dbt handle release, the game-table transaction, every service method and schema, atomic rules saves, and the individual rule mechanics. The cookbook covers the requested editing examples. dbt telemetry is disabled and the tested demo path runs locally.
+1. **Small stat windows.** `backend/statquest/engine/evaluator.py:698`. With no current-day inputs, the one-day window retains yesterday's base score of 100. The three-day regression keeps all three preceding calendar slots and rolls the window forward once data arrives. Incomplete-day handling only applies on the local current day.
+2. **Generation consistency.** `backend/statquest/engine/service.py:245`, `:350`, `:366`. Metrics, rules, game rows, and the generation ID commit together. The paused-reader regression runs with both a successful write and a forced game-table rollback after dbt commits. In both cases the reader returns its original snapshot and leaves the cache empty after invalidation. Subsequent reads on the existing and fresh service instances use the latest successful generation.
+3. **Midnight and late unlocks.** `backend/statquest/engine/service.py:390`, `:506`, `backend/statquest/engine/evaluator.py:516`. In a real FastAPI run, `/character`, `/history`, and `/stats/STR/breakdown` for the old date all changed from 100 to 50 at midnight. The database still recorded the prior date as the computed day. The service tests also compare history and single-day reads to the next persisted rebuild. The jump only starts after all stat windows and condition offsets have expired. It advances counters to the next possible unlock, then evaluates that day in full, including any level-achievement cascade. In 32 seeded cases with varying window lengths, offsets through 366 days, and mixed criteria, every returned day and all achievement results matched full daily evaluation. The 450-day streak award and the year-9999 timing passed.
+4. **Strict version.** `backend/statquest/engine/rules.py:278`. Integer `1` passes. `1.0`, `1.00`, `1.0e+0`, booleans, and numeric strings fail validation at the version field.
+5. **Decision 0011.** `backend/statquest/engine/evaluator.py:228`, `:284`, `:303`, `:345`. The absolute `1e-9` quotient epsilon awards eight units for `0.7 + 0.1` per `0.1` and 99,999,999 for `99,999,999.99995` per `1`. Tests exercise both sides of the epsilon boundary, zero XP for negative values, `per >= 1e-6`, daily caps, the `10^12` per-rule ceiling, and the `10^15` level-cost ceiling. Character and stat levels at 1000 show `0/0`, and `!=` negates tolerant `==`. The rules cookbook records the limits.
 
-## Major findings
+### Tests and integration
 
-1. **A stat can reset to zero first thing in the morning.** `backend/statquest/engine/evaluator.py:562`, `:566`. Use a valid one-day Strength window with steps and workout inputs. Give both inputs their target values yesterday and give neither input data today. The evaluator returned a base of 100 yesterday and 0 today. The empty current day still takes up a slot in the calendar window, so the one-day window contains no previous scores. Decision 0005 says to leave today out of the window in this case and keep the window over previous days. The current regression test uses a window large enough to retain all of its fixture’s prior data.
-2. **A failed rebuild can mix generations and leave the fallback cache stale.** `backend/statquest/engine/service.py:182`, `:188`, `:340`, `:355`. I paused a request for tomorrow’s buffs after it copied the old metrics. I then inserted a 35-minute workout, let the real dbt build commit the new metrics, and forced the game-table write to fail. The failed rebuild kept the old game metadata and cleared the cache. Resuming the paused reader put its old view back under the still-current cache key. The existing service then returned no buff for tomorrow, while a fresh service reading the same DB returned the offset-one workout buff. A fallback needs metrics from the same successful generation as its rules and rows, and work started before invalidation must be unable to repopulate the current cache.
-3. **Requested dates can disagree across endpoints or omit earned XP.** `backend/statquest/engine/service.py:456`, `:646`, `:674`. Through TestClient, I computed today’s one-day Strength with steps present and workout still missing. After advancing the local clock, `/character?day=<yesterday>` correctly reapplied past-day scoring and returned 50, while `/history` for the same date still returned 100. Separately, a valid streak with `missing: true` and a 450-day achievement worth 1,000 XP gave 0 total XP in the day-500 view. Full evaluation through the same date unlocked the achievement and gave 1,000 XP. The 400-day shortcut extrapolates the streak count and assumes XP has stopped changing, even when streak and days criteria can unlock later.
-4. **Strict validation still accepts a floating-point schema version.** `backend/statquest/engine/rules.py:278`. Changing an otherwise valid document to `version: 1.0` or `version: 1.00` returned an empty error list. The literal compares equal to integer 1, and the validator only guards against booleans. Require an integer version before matching its value.
-5. **Thresholds and level progression still alter valid results.** `backend/statquest/engine/evaluator.py:202`, `:227`, `:250`, `:288`, `:300`, and `backend/statquest/engine/rules.py:184`.
-   - With `value=99,999,999.99995`, `per=1`, and `xp=1`, the evaluator awarded 100,000,000 XP. Exact floor gives 99,999,999. The tolerance rounded a real shortfall upward. The `!=` condition also borrows the equality tolerance. For 100 and 100.00000001 it returns false, although §7.1 limits tolerance to `==`, `<=`, and `>=`.
-   - A positive `per: 1.0e-308` with `daily_cap: 10` now fails validation. It was accepted before this fix round, and the revised helper already returns 10 for ten raw units without an exception. Conversely, an uncapped rule with `per: 1.0e-6`, `xp: 1000`, and two raw units returns 1 billion XP instead of 2 billion, which fits the existing BIGINT columns. §7.1 applies a cap when the rule specifies one.
-   - With base and growth both 1, 1,000 total XP returns `(level=1000, xp_into_level=1, xp_for_next_level=1)`. The formula gives level 1001 and zero progress into it. Limits on title and achievement criteria do not constrain the derived level. The cost ceiling also changes representable results. At level 52 with base 1 and growth 2, the helper returns 1,000,000,000,000,000 instead of 2,251,799,813,685,248. Preserve formula results within the supported storage range and handle genuinely unrepresentable results explicitly.
+The two changed level assertions now expect `0/0` at level 1000 both when entering the cap and when carrying surplus XP. The decimal-sum assertion temporarily changed in round 2 and round 2b restored its original expectation of eight. The earlier threshold fixture now uses a shortfall beyond `1e-9`, and new cases exercise shortfalls on both sides. The altered expectations follow decision 0011 as amended. No engine test was deleted or skipped in the fix round.
 
-## Minor findings
+The real app, with fresh storage and the clock frozen at 08:15 Europe/Warsaw on 2026-12-05, registered all nine connectors. The automatic startup sync and recompute produced both `sleep_deprived` and `momentum` in 10.44 s. A separate install-day run ingested 16,460 startup events and computed 90 days. Both buffs persisted through a same-morning mock refresh and rebuild. The reasons reported 5h 39m of sleep and yesterday's 51-minute workout. History reported the correct buff kinds, and all five stat values agreed across history, character, and breakdown.
 
-- `backend/statquest/engine/service.py:109`. The representation fallback cannot prove that the current thread is outside the lock if the representation omits an owner. In that case it returns false and allows recompute. The supported runtime uses the native owner check. A future database lock implementation would need a reliable ownership check to preserve the dbt invariant.
-- `backend/dbt/models/marts/daily_metrics.sql:7`. The round-one custom-unit ambiguity remains. Mixing 1 km and 500 m under one custom kind produces 501 with one of the source units. The catalogue allows arbitrary units for custom kinds, so the normalization policy still needs a contract decision.
+The brief's required coverage remains in the suite, including dbt day anchoring and DST, rules validation and atomic saves, rollback, persistence and service schemas, individual evaluator mechanics, and the default-suite benchmark. The YAML loader uses the SafeLoader constructors with limits on size, depth, and alias expansion. The dbt profile is local, telemetry is disabled, and engine reads parameterize user-supplied values.
 
-VERDICT: REQUEST_CHANGES
-1. Keep the prior stat window when none of the current day’s inputs has data.
-2. Use a single successful generation for fallback metrics, rules, and rows, and prevent stale cache publication across rebuilds.
-3. Keep history and single-day reads consistent after midnight and preserve XP and level changes beyond the fallback horizon.
-4. Require the exact integer schema version.
-5. Apply the specified floor, comparison, XP cap, and leveling semantics across the supported numeric range, with regression cases for the boundaries above.
+### Minor suggestions
+
+- `backend/statquest/engine/service.py:350`, `:390`. Before the first successful rebuild, a custom achievement that unlocks at level 1 can contribute XP to `/character` while `/achievements` still lists it as locked. An external rules edit in this startup state can also reuse the earlier evaluation under the empty generation key. A zero-state guard until a generation exists would keep these reads consistent.
+- `backend/dbt/models/marts/daily_metrics.sql:7`. As in rounds 1 and 2, a custom metric logged as 1 km and 500 m on the same day sums to 501 under one of the source units. The catalogue needs a stated policy for mixed units on custom metrics.
+
+VERDICT: APPROVE
