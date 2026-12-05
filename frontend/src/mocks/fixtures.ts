@@ -392,7 +392,6 @@ function weekday(day: string): number {
 /** Hand-tuned values for "today" so the demo shows buffs, debuffs and half-finished quests. */
 const TODAY: Record<string, number[]> = {
   steps: [3120, 2210, 914],
-  workout: [0],
   distance: [4700],
   active_energy: [310],
   sleep: [310],

@@ -27,6 +27,8 @@ type Field = "sum" | "avg" | "min" | "max";
 
 const AXIS = { stroke: "#a99fbd", fontSize: 11 };
 const GRID = "#3d3354";
+// First-render size before ResizeObserver measures (also lets charts render in jsdom).
+const CHART_SIZE = { width: 640, height: 240 };
 const tooltipStyle = {
   contentStyle: { background: "#1a1624", border: "1px solid #5a4b7a", borderRadius: 8, color: "#efe9f7" },
   labelStyle: { color: "#e8c170", fontFamily: "Cinzel, serif" },
@@ -76,7 +78,7 @@ function StatsChart({ days, stats }: { days: HistoryDay[]; stats: StatValue[] })
       aria-label={`Stat values from ${formatDay(days[0]?.day ?? "")} to ${formatDay(days.at(-1)?.day ?? "")}: ${summary}`}
     >
       <div className="h-72 w-full">
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height="100%" initialDimension={CHART_SIZE}>
           <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
             <CartesianGrid stroke={GRID} strokeDasharray="3 6" vertical={false} />
             <XAxis dataKey="day" tickFormatter={(d: string) => formatDay(d)} {...AXIS} minTickGap={24} />
@@ -170,7 +172,7 @@ function XpChart({ days }: { days: HistoryDay[] }) {
       aria-label={`XP gained per day: ${formatNumber(gained, 0)} XP in total; level ${first?.level ?? "?"} → ${last?.level ?? "?"}`}
     >
       <div className="h-60 w-full">
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height="100%" initialDimension={CHART_SIZE}>
           <ComposedChart data={days} margin={{ top: 8, right: -10, bottom: 0, left: -18 }}>
             <CartesianGrid stroke={GRID} strokeDasharray="3 6" vertical={false} />
             <XAxis dataKey="day" tickFormatter={(d: string) => formatDay(d)} {...AXIS} minTickGap={24} />
@@ -295,7 +297,7 @@ function MetricsExplorer({ start, end }: { start: string; end: string }) {
             aria-label={`${humanizeKind(kind)} ${field} per day over ${rows.length} days with data; average ${formatMetric(avg, unit)}`}
           >
             <div className="h-52 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" initialDimension={CHART_SIZE}>
                 <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: -10 }}>
                   <CartesianGrid stroke={GRID} strokeDasharray="3 6" vertical={false} />
                   <XAxis
