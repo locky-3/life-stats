@@ -9,7 +9,8 @@ submitted. Each event includes the repository name. PR events also include their
 1. In GitHub, open **Settings**, then **Developer settings**, **Personal access tokens**,
    and **Fine-grained tokens**.
 2. Select **Generate new token**, name it, and choose an expiration. Select the resource owner
-   and the repositories you want Statquest to read. For private repositories, grant read access
+   and the repositories you want Statquest to read. Each fine-grained token is tied to one resource
+   owner, and an organization may require approval. For private repositories, grant read access
    to **Contents** and **Pull requests**.
 3. Save the token in the Statquest server's `.env` as `STATQUEST_GITHUB_TOKEN` and set
    `STATQUEST_GITHUB_USERNAME` to your GitHub login.
@@ -19,9 +20,12 @@ submitted. Each event includes the repository name. PR events also include their
 [GitHub token setup](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
 
 Statquest looks back up to 90 days on the first pull, then polls hourly. To change the interval,
-set `STATQUEST_GITHUB_INTERVAL_MINUTES`. Later pulls replay one day before the last successful
-cursor to account for GitHub's search indexing delay. Stable IDs prevent that overlap from
-counting the same activity twice.
+set `STATQUEST_GITHUB_INTERVAL_MINUTES`. Later pulls start 30 days before the last successful
+cursor for commits and one day before it for pull requests, with a 90-day cap. GitHub searches
+commits on default branches. A commit can appear after it is merged, and Statquest records it
+under its committer date. Stable IDs prevent overlapping pulls from counting activity twice.
+Large backfills can span several syncs. Statquest saves completed searches and resumes pending
+date windows on the next sync to stay within GitHub's search request quota.
 
 ## Privacy and troubleshooting
 

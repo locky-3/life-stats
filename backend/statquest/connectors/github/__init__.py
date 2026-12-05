@@ -3,7 +3,7 @@
 import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError
@@ -23,7 +23,11 @@ from statquest.contracts import (
 _API = httpx.URL("https://api.github.com")
 _SECOND = timedelta(seconds=1)
 _SEARCH_CAP = 1000
+_PAGE_SIZE = 100
+_SEARCH_REQUEST_LIMIT = 30
 _REPO_URL = re.compile(r"https://api\.github\.com/repos/([\w-]+/[\w.-]+)", re.ASCII)
+type _PullAction = Literal["opened", "merged", "reviewed"]
+_PR_DATE_FIELD: dict[_PullAction, str] = {"opened": "created", "merged": "merged", "reviewed": "updated"}
 
 
 class _Repo(BaseModel):
@@ -72,6 +76,37 @@ class _SearchPage[T: BaseModel](BaseModel):
     items: list[T]
 
 
+class _SearchWindow(BaseModel):
+    action: Literal["commit"] | _PullAction
+    start: AwareDatetime
+    end: AwareDatetime
+
+
+class _PendingSearches(BaseModel):
+    username: str
+    end: AwareDatetime
+    pr_start: AwareDatetime
+    windows: list[_SearchWindow]
+
+
+class _SplitSearch(Exception):
+    """The search window needs to be divided to fit the result cap."""
+
+
+class _SearchBudget:
+    remaining = _SEARCH_REQUEST_LIMIT
+
+    async def record_response(self, response: httpx.Response) -> None:
+        if response.request.url.path not in {"/search/commits", "/search/issues"}:
+            return
+        self.remaining -= 1
+        remaining = response.headers.get("X-RateLimit-Remaining", "")
+        if response.headers.get("X-RateLimit-Resource") == "search" and re.fullmatch(
+            r"[0-9]{1,9}", remaining
+        ):
+            self.remaining = min(self.remaining, int(remaining))
+
+
 def _decode[T](adapter: TypeAdapter[T], response: httpx.Response) -> T:
     try:
         return adapter.validate_json(response.content)
@@ -106,6 +141,10 @@ async def _get(
 
     if response.status_code == 401:
         raise ConnectorAuthError("GitHub rejected the token")
+    if response.status_code == 422 and response.request.url.path in {"/search/commits", "/search/issues"}:
+        raise ConnectorConfigError(
+            "GitHub could not search for this account; check STATQUEST_GITHUB_USERNAME"
+        )
     if response.status_code == 403:
         rate_limited = (
             response.headers.get("X-RateLimit-Remaining") == "0"
@@ -150,17 +189,12 @@ async def _search[T: BaseModel](
     adapter: TypeAdapter[_SearchPage[T]],
 ) -> AsyncIterator[T]:
     query = f"{qualifiers} {date_field}:{_search_date(start)}..{_search_date(end)}"
-    first = await _get(client, path, {"q": query, "per_page": "100"})
+    first = await _get(client, path, {"q": query, "per_page": str(_PAGE_SIZE)})
     page = _decode(adapter, first)
     if page.total_count > _SEARCH_CAP:
         if start >= end:
             raise ConnectorError("GitHub search cap exceeded for one second of activity")
-        # Narrow the query instead of silently losing results past GitHub's 1000-result cap.
-        middle = start + ((end - start) // _SECOND // 2) * _SECOND
-        for lower, upper in ((start, middle), (middle + _SECOND, end)):
-            async for item in _search(client, path, qualifiers, date_field, lower, upper, adapter):
-                yield item
-        return
+        raise _SplitSearch
 
     if page.incomplete_results:
         raise ConnectorError("GitHub search results were incomplete; retry the sync")
@@ -186,7 +220,9 @@ def _pr_event(source: str, identifier: str, repo: str, action: str, ts: datetime
     )
 
 
-def _window_start(now: datetime, since: datetime | None, state: dict[str, Any]) -> datetime:
+def _window_start(
+    now: datetime, since: datetime | None, state: dict[str, Any], overlap_days: int
+) -> datetime:
     earliest = now - timedelta(days=90)
     if since is None:
         return earliest
@@ -201,8 +237,32 @@ def _window_start(now: datetime, since: datetime | None, state: dict[str, Any]) 
             if parsed.tzinfo is not None and parsed <= now:
                 baseline = parsed
     # Search indexing can lag, so replay a bounded overlap with the last successful pull.
-    replay_start = min(baseline.astimezone(UTC), now) - timedelta(days=1)
+    replay_start = min(baseline.astimezone(UTC), now) - timedelta(days=overlap_days)
     return max(earliest, replay_start.replace(microsecond=0))
+
+
+def _pending_searches(
+    now: datetime, since: datetime | None, state: dict[str, Any], username: str
+) -> _PendingSearches:
+    if "pending_searches" in state:
+        try:
+            pending = _PendingSearches.model_validate(state["pending_searches"])
+        except ValidationError:
+            pass
+        else:
+            if pending.username == username and pending.end <= now:
+                return pending
+    commit_start = _window_start(now, since, state, overlap_days=30)
+    pr_start = _window_start(now, since, state, overlap_days=1)
+    return _PendingSearches(
+        username=username,
+        end=now,
+        pr_start=pr_start,
+        windows=[
+            _SearchWindow(action="commit", start=commit_start, end=now),
+            *[_SearchWindow(action=action, start=pr_start, end=now) for action in _PR_DATE_FIELD],
+        ],
+    )
 
 
 class GitHubConnector(Connector):
@@ -248,58 +308,87 @@ class GitHubConnector(Connector):
 
     async def pull(self, since: datetime | None, state: dict[str, Any]) -> PullResult:
         now = datetime.now(UTC).replace(microsecond=0)
-        start = _window_start(now, since, state)
         events: dict[str, Event] = {}
         client, username = self._client()
+        pending = _pending_searches(now, since, state, username)
+        budget = _SearchBudget()
+        client.event_hooks["response"].append(budget.record_response)
         async with client:
+            # A result window can require up to ten pages. Save unopened windows
+            # before using up the search quota.
+            while pending.windows and budget.remaining >= _SEARCH_CAP // _PAGE_SIZE:
+                window = pending.windows[0]
+                try:
+                    async for event in self._window_events(client, pending, window):
+                        events[event.source_event_id] = event
+                except _SplitSearch:
+                    middle = window.start + ((window.end - window.start) // _SECOND // 2) * _SECOND
+                    pending.windows[:1] = [
+                        _SearchWindow(action=window.action, start=window.start, end=middle),
+                        _SearchWindow(action=window.action, start=middle + _SECOND, end=window.end),
+                    ]
+                else:
+                    pending.windows.pop(0)
+        next_state = (
+            {"pending_searches": pending.model_dump(mode="json")}
+            if pending.windows
+            else {"cursor": pending.end.isoformat()}
+        )
+        return PullResult(list(events.values()), next_state)
+
+    async def _window_events(
+        self, client: httpx.AsyncClient, pending: _PendingSearches, window: _SearchWindow
+    ) -> AsyncIterator[Event]:
+        action, start, end = window.action, window.start, window.end
+        username = pending.username
+        if action == "commit":
             async for item in _search(
-                client, "/search/commits", f"author:{username}", "committer-date", start, now, _COMMIT_PAGE
+                client, "/search/commits", f"author:{username}", "committer-date", start, end, _COMMIT_PAGE
             ):
-                ts = item.commit.committer.date
-                if start <= ts <= now:
-                    events[item.sha] = Event(
+                committed_at = item.commit.committer.date
+                if start <= committed_at <= end:
+                    yield Event(
                         source=self.id,
                         source_event_id=item.sha,
                         kind="commit",
-                        ts=ts,
+                        ts=committed_at,
                         unit="count",
                         value=1,
                         attributes={"repo": item.repository.full_name},
                     )
-            async for event in self._pull_requests(client, username, start, now):
-                events[event.source_event_id] = event
-        return PullResult(list(events.values()), {"cursor": now.isoformat()})
+            return
 
-    async def _pull_requests(
-        self, client: httpx.AsyncClient, username: str, start: datetime, end: datetime
-    ) -> AsyncIterator[Event]:
-        for action, qualifier, date_field in (
-            ("opened", f"author:{username}", "created"),
-            ("merged", f"author:{username}", "merged"),
-            ("reviewed", f"reviewed-by:{username}", "updated"),
+        qualifier = "reviewed-by" if action == "reviewed" else "author"
+        seen: set[int] = set()
+        async for pr in _search(
+            client,
+            "/search/issues",
+            f"is:pr {qualifier}:{username}",
+            _PR_DATE_FIELD[action],
+            start,
+            end,
+            _PR_PAGE,
         ):
-            seen: set[int] = set()
-            async for pr in _search(
-                client, "/search/issues", f"is:pr {qualifier}", date_field, start, end, _PR_PAGE
-            ):
-                if pr.id in seen:
-                    continue
-                seen.add(pr.id)
-                match = _REPO_URL.fullmatch(pr.repository_url)
-                if match is None:
-                    raise ConnectorError("GitHub returned an invalid repository URL")
-                repo = match[1]
-                path = f"/repos/{repo}/pulls/{pr.number}"
-                if action == "reviewed":
-                    async for review in self._reviews(client, path, username):
-                        if review.submitted_at is not None and start <= review.submitted_at <= end:
-                            yield _pr_event(self.id, f"review:{review.id}", repo, action, review.submitted_at)
-                    continue
-                ts = pr.created_at if action == "opened" else pr.pull_request.merged_at
-                if action == "merged" and ts is None:
-                    ts = _decode(_PULL_DETAILS, await _get(client, path)).merged_at
-                if ts is not None and start <= ts <= end:
-                    yield _pr_event(self.id, f"pr:{pr.id}:{action}", repo, action, ts)
+            if pr.id in seen:
+                continue
+            seen.add(pr.id)
+            match = _REPO_URL.fullmatch(pr.repository_url)
+            if match is None:
+                raise ConnectorError("GitHub returned an invalid repository URL")
+            repo = match[1]
+            path = f"/repos/{repo}/pulls/{pr.number}"
+            if action == "reviewed":
+                async for review in self._reviews(client, path, username):
+                    ts = review.submitted_at
+                    # The review timestamp can precede this window's PR update.
+                    if ts is not None and pending.pr_start <= ts <= pending.end:
+                        yield _pr_event(self.id, f"review:{review.id}", repo, action, ts)
+                continue
+            ts = pr.created_at if action == "opened" else pr.pull_request.merged_at
+            if action == "merged" and ts is None:
+                ts = _decode(_PULL_DETAILS, await _get(client, path)).merged_at
+            if ts is not None and start <= ts <= end:
+                yield _pr_event(self.id, f"pr:{pr.id}:{action}", repo, action, ts)
 
     async def _reviews(self, client: httpx.AsyncClient, path: str, username: str) -> AsyncIterator[_Review]:
         response = await _get(client, f"{path}/reviews", {"per_page": "100"})

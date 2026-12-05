@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -118,10 +119,10 @@ async def test_pull_paginates_search_and_reviews_and_reuses_ids() -> None:
     assert events["review:51"].ts == datetime.fromisoformat(_REVIEWED)
     assert (await connector().pull(None, {})).events == first.events
 
-    start_dates.append("2026-12-04T12:00:00Z")
+    start_dates.append("2026-11-05T12:00:00Z")
     with time_machine.travel(_NOW + timedelta(hours=1), tick=False):
         result = await connector().pull(_NOW - timedelta(days=7), first.state)
-    assert not result.events
+    assert {event.source_event_id for event in result.events} == {"a" * 40, "b" * 40}
     assert result.state == {"cursor": (_NOW + timedelta(hours=1)).isoformat()}
 
 
@@ -140,6 +141,7 @@ async def test_check_calls_authenticated_user_endpoint() -> None:
         (403, {}, ConnectorAuthError, "permission"),
         (403, {"Retry-After": "75"}, ConnectorError, "75 seconds"),
         (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1796472300"}, ConnectorError, "reset"),
+        (422, {}, ConnectorConfigError, "STATQUEST_GITHUB_USERNAME"),
         (429, {"Retry-After": "90"}, ConnectorError, "90 seconds"),
         (502, {}, ConnectorError, "HTTP 502"),
     ],
@@ -152,6 +154,32 @@ async def test_maps_http_errors_without_exposing_credentials(
     with pytest.raises(error, match=match) as exc:
         await connector().pull(None, {})
     assert _TOKEN not in str(exc.value)
+
+
+@respx.mock
+async def test_body_only_secondary_rate_limit() -> None:
+    respx.get(f"{_API}/search/commits").respond(
+        403, json={"message": "You have exceeded a secondary rate limit"}
+    )
+    with pytest.raises(ConnectorError, match="retry after at least 60 seconds") as exc:
+        await connector().pull(None, {})
+    assert not isinstance(exc.value, ConnectorAuthError)
+
+
+@respx.mock
+async def test_incomplete_search_is_reported() -> None:
+    respx.get(f"{_API}/search/commits").respond(json=search() | {"incomplete_results": True})
+    with pytest.raises(ConnectorError, match="results were incomplete"):
+        await connector().pull(None, {})
+
+
+@time_machine.travel(_NOW, tick=False)
+@respx.mock
+async def test_overfull_single_second_is_reported() -> None:
+    respx.get(f"{_API}/search/commits").respond(json=search(count=1001))
+    partial = await connector().pull(None, {})
+    with pytest.raises(ConnectorError, match="cap exceeded for one second"):
+        await connector().pull(_NOW, partial.state)
 
 
 @respx.mock
@@ -210,3 +238,45 @@ async def test_splits_search_ranges_that_exceed_the_github_cap() -> None:
     full, first, second = ranges
     assert (first[0], second[1]) == full
     assert second[0] - first[1] == timedelta(seconds=1)
+
+
+@time_machine.travel(_NOW, tick=False)
+@respx.mock
+async def test_large_backfill_resumes_unsearched_windows_with_a_fresh_quota() -> None:
+    requested: set[tuple[datetime, datetime, int]] = set()
+    requests_this_minute = 0
+
+    def commits(request: httpx.Request) -> httpx.Response:
+        nonlocal requests_this_minute
+        requests_this_minute += 1
+        if requests_this_minute > 30:
+            return httpx.Response(403, headers={"X-RateLimit-Remaining": "0"})
+        interval = request.url.params["q"].split("committer-date:", 1)[1]
+        lower, upper = (datetime.fromisoformat(value) for value in interval.split(".."))
+        page = int(request.url.params.get("page", "1"))
+        assert (lower, upper, page) not in requested
+        requested.add((lower, upper, page))
+        if upper - lower > timedelta(days=23):
+            return httpx.Response(200, json=search(count=1001))
+        link = request.url.copy_merge_params({"page": page + 1})
+        return httpx.Response(
+            200,
+            json=search(commit(f"{int(lower.timestamp())}-{page}", lower.isoformat()), count=1000),
+            headers={"Link": f'<{link}>; rel="next"'} if page < 10 else {},
+        )
+
+    respx.get(f"{_API}/search/commits").mock(side_effect=commits)
+    prs = respx.get(f"{_API}/search/issues").respond(json=search())
+    first = await connector().pull(None, {})
+    assert 0 < len(first.events) < 40
+    assert "cursor" not in first.state
+    requests_this_minute = 0
+    with time_machine.travel(_NOW + timedelta(hours=1), tick=False):
+        second = await connector().pull(_NOW, json.loads(json.dumps(first.state)))
+    assert 0 < len(second.events) < 40
+    requests_this_minute = 0
+    with time_machine.travel(_NOW + timedelta(hours=2), tick=False):
+        third = await connector().pull(_NOW + timedelta(hours=1), second.state)
+    assert third.state == {"cursor": _NOW.isoformat()}
+    assert prs.call_count == 3
+    assert len({event.source_event_id for event in first.events + second.events + third.events}) == 40
