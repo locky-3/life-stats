@@ -1,0 +1,34 @@
+version: 2
+
+models:
+  - name: stg_events
+    description: raw_events plus the local calendar `day` of each event.
+    columns:
+      - name: day
+        data_tests: [not_null]
+      - name: kind
+        data_tests: [not_null]
+
+  - name: daily_metrics
+    description: Per-day aggregates of each metric kind (sum/avg/min/max/count).
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [day, kind]
+    columns:
+      - name: day
+        data_tests: [not_null]
+      - name: kind
+        data_tests: [not_null]
+      - name: unit
+        data_tests: [not_null]
+      - name: sum
+        data_tests: [not_null]
+      - name: avg
+        data_tests: [not_null]
+      - name: min
+        data_tests: [not_null]
+      - name: max
+        data_tests: [not_null]
+      - name: count
+        data_tests: [not_null]

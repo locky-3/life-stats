@@ -1,0 +1,30 @@
+# Statquest dbt project (owned by ws-engine).
+# Run in-process by statquest.engine.dbt_runner; the profile is generated at runtime
+# in a temp dir and points at the app's DuckDB file. Do not run with a hand-written profile
+# against a live app database: DuckDB allows one writer process.
+name: statquest
+version: "1.0.0"
+config-version: 2
+profile: statquest
+
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+flags:
+  send_anonymous_usage_stats: false
+  use_colors: false
+
+vars:
+  # IANA timezone used to derive each event's local calendar day. Passed at runtime.
+  tz: "UTC"
+  # Metric kinds whose day is decided by end_ts (e.g. sleep counts toward the wake-up day).
+  # Generated at runtime from statquest.contracts.METRIC_KINDS; never edit this list by hand.
+  end_anchored_kinds: []
+
+models:
+  statquest:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

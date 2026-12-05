@@ -1,0 +1,352 @@
+# =============================================================================
+#  Statquest rules  (schema version 1)
+# =============================================================================
+#
+#  This file turns your daily metrics into an RPG character: stats, XP, levels,
+#  buffs/debuffs, daily quests, streaks, achievements and titles.
+#
+#  HOW TO EDIT
+#  -----------
+#  * Edit it in the app (Rules page → Validate → Save) or in your data dir
+#    (STATQUEST_RULES_PATH, default ./data/rules.yaml) and press "Recompute".
+#  * Everything is recomputed from your raw history, so changing a rule
+#    rewrites the past too. Experiment freely: your data is never touched.
+#  * Validation is strict: unknown keys are errors, and every error names the
+#    exact spot, e.g.  "stats[2].inputs[0].target: must be > 0".
+#  * No code runs here. Conditions are small structured objects, not formulas.
+#
+#  METRIC KINDS you can use (unit in brackets; see GET /api/v1/metric-kinds):
+#    steps [count]  workout [minutes]  distance [meters]  active_energy [kcal]
+#    sleep [minutes, counted on the day you wake up]  resting_hr [bpm]  hrv [ms]
+#    commit [count]  pull_request [count]  coding_time [minutes]  learning [minutes]
+#    screen_time [minutes]  deep_work [minutes]  music_listen [minutes]
+#    co2 [ppm]  temperature [celsius]  humidity [percent]  mood [score 1-5]
+#    custom.<name>  (anything you log yourself, e.g. custom.pushups)
+#
+#  FIELDS: each metric is aggregated per day as
+#    sum (default) | avg | min | max | count (number of events)
+#  Use `avg` for samples (co2, resting_hr, hrv, mood) and `sum` for amounts.
+#
+#  CONDITIONS (used by buffs, streaks and the `days` achievement criterion):
+#    {metric: sleep, op: "<", value: 360}           ops: < <= > >= == !=
+#      optional: field: avg | offset_days: 1 (= yesterday) | missing: true
+#      (`missing` is the result when there is no data; default false)
+#    {all: [cond, cond, ...]}   every condition holds
+#    {any: [cond, cond, ...]}   at least one holds
+#    {not: cond}                the condition does not hold
+#
+#  ORDER OF EVALUATION for each day, oldest first:
+#    XP rules → quests → buffs → stats → streaks → achievements → level/title
+#  Today counts too, even though the day is not over yet. Until a stat input
+#  has data today it is simply ignored (not counted as 0), so your stats
+#  don't drop every morning; past days use the `missing` setting.
+# =============================================================================
+
+version: 1
+
+# -----------------------------------------------------------------------------
+#  CHARACTER
+#  `name` can be overridden with STATQUEST_CHARACTER_NAME.
+#  Titles: the FIRST entry (from the top) whose conditions match wins, so put
+#  the rarest titles first and keep a catch-all `min_level: 1` entry last.
+#  `top_stat` matches when that stat is your highest stat that day.
+# -----------------------------------------------------------------------------
+character:
+  name: Adventurer
+  titles:
+    - {min_level: 30, title: "Legend of the Quantified Self"}
+    - {min_level: 20, top_stat: INT, title: "Archmage of Code"}
+    - {min_level: 20, top_stat: STR, title: "Titan of the Trail"}
+    - {min_level: 20, top_stat: FOCUS, title: "Grandmaster of Focus"}
+    - {min_level: 20, title: "Hero of Habits"}
+    - {min_level: 10, top_stat: INT, title: "Code Sorcerer"}
+    - {min_level: 10, top_stat: STR, title: "Iron Wanderer"}
+    - {min_level: 10, top_stat: VIT, title: "Dream Walker"}
+    - {min_level: 10, top_stat: FOCUS, title: "Monk of Deep Work"}
+    - {min_level: 10, top_stat: ENV, title: "Keeper of Fresh Air"}
+    - {min_level: 10, title: "Seasoned Adventurer"}
+    - {min_level: 5, top_stat: INT, title: "Apprentice Coder"}
+    - {min_level: 5, top_stat: STR, title: "Trail Squire"}
+    - {min_level: 5, title: "Journeyman"}
+    - {min_level: 1, title: "Novice"}
+
+# -----------------------------------------------------------------------------
+#  LEVELING
+#  XP needed to go from level n to n+1 = round(base_xp * growth^(n-1)).
+#  With 100 / 1.2: level 2 at 100 XP, level 5 at ~540 XP, level 10 at ~2,100,
+#  level 20 at ~15,500 and level 30 at ~98,000 XP (most of a year of active days).
+#  A lower `growth` (e.g. 1.15) levels you up much faster.
+#  Per-stat levels use stat_base_xp / stat_growth the same way.
+#  Limits: levels stop at 1000 (progress then shows 0 / 0); a single level never
+#  costs more than 10^15 XP.
+# -----------------------------------------------------------------------------
+leveling:
+  base_xp: 100
+  growth: 1.2
+  stat_base_xp: 50
+  stat_growth: 1.12
+
+# -----------------------------------------------------------------------------
+#  STATS  (0..100)
+#  Each day every input gets a score from 0 to 1:
+#    higher_is_better: min(value / target, 1)        e.g. 8,000 / 10,000 steps = 0.8
+#    lower_is_better:  1 if value <= target, else target / value
+#  The day's stat score = weighted average of the inputs × 100 (weights are
+#  normalised, so 3 and 1 mean 75% / 25%). The stat value is the average of the
+#  daily scores over `window_days`, counting only days that have data, then
+#  multiplied by active buffs/debuffs and clamped to 0..100.
+#
+#  missing: zero  → no data that day scores 0 (good for habits you always track)
+#  missing: skip  → no data that day is ignored (good for optional sensors).
+#  TIP: if you don't track something (e.g. learning), set it to `skip` or
+#  delete the input, otherwise it keeps the stat from ever reaching 100.
+#
+#  id: 2-16 chars, upper case (A-Z, 0-9, _). Colors are #rrggbb.
+# -----------------------------------------------------------------------------
+stats:
+  - id: STR
+    name: Strength
+    description: Steps and training
+    icon: "💪"
+    color: "#ef4444"
+    window_days: 7
+    inputs:
+      - {metric: steps, field: sum, target: 10000, weight: 0.6}
+      - {metric: workout, field: sum, target: 45, weight: 0.4}
+
+  - id: VIT
+    name: Vitality
+    description: Sleep and recovery
+    icon: "❤️"
+    color: "#22c55e"
+    window_days: 7
+    inputs:
+      - {metric: sleep, field: sum, target: 480, weight: 0.5}
+      - {metric: resting_hr, field: avg, target: 60, weight: 0.25, direction: lower_is_better, missing: skip}
+      - {metric: hrv, field: avg, target: 60, weight: 0.25, missing: skip}
+
+  - id: INT
+    name: Intellect
+    description: Coding, shipping and learning
+    icon: "🧠"
+    color: "#3b82f6"
+    window_days: 7
+    inputs:
+      - {metric: coding_time, field: sum, target: 240, weight: 0.35}
+      - {metric: commit, field: sum, target: 5, weight: 0.2}
+      - {metric: pull_request, field: sum, target: 2, weight: 0.15, missing: skip}
+      - {metric: learning, field: sum, target: 30, weight: 0.3}
+
+  - id: FOCUS
+    name: Focus
+    description: Deep work, less screen time
+    icon: "🎯"
+    color: "#a855f7"
+    window_days: 7
+    inputs:
+      - {metric: deep_work, field: sum, target: 180, weight: 0.6}
+      - {metric: screen_time, field: sum, target: 180, weight: 0.4, direction: lower_is_better, missing: skip}
+
+  - id: ENV
+    name: Environment
+    description: The air you work in
+    icon: "🌿"
+    color: "#14b8a6"
+    window_days: 7
+    inputs:
+      - {metric: co2, field: avg, target: 800, weight: 1, direction: lower_is_better, missing: skip}
+      # Optional extras if you have the sensors:
+      # - {metric: humidity, field: avg, target: 60, weight: 0.3, direction: lower_is_better, missing: skip}
+      # - {metric: temperature, field: avg, target: 23, weight: 0.3, direction: lower_is_better, missing: skip}
+
+# -----------------------------------------------------------------------------
+#  XP RULES
+#  Every full `per` units of a metric in a day grants `xp`.
+#  `stat` (optional) grants the same amount as XP for that stat's level.
+#  `daily_cap` (optional) limits the XP one rule can give per day.
+#  Full units are floor(value / per + 0.000000001): 9,999.9 steps per 1,000 = 9
+#  units, while 0.7 + 0.1 per 0.1 = 8 (float noise does not lose a unit); `per`
+#  is at least 0.000001 and one rule never gives more than 10^12 XP a day.
+#  ids: lower case snake_case, unique.
+# -----------------------------------------------------------------------------
+xp:
+  - {id: steps_xp, metric: steps, per: 1000, xp: 5, stat: STR, daily_cap: 100}
+  - {id: workout_xp, metric: workout, per: 10, xp: 10, stat: STR, daily_cap: 120}
+  - {id: sleep_xp, metric: sleep, per: 60, xp: 5, stat: VIT, daily_cap: 50}
+  - {id: coding_xp, metric: coding_time, per: 30, xp: 10, stat: INT, daily_cap: 160}
+  - {id: commit_xp, metric: commit, per: 1, xp: 3, stat: INT, daily_cap: 60}
+  - {id: pull_request_xp, metric: pull_request, per: 1, xp: 15, stat: INT, daily_cap: 90}
+  - {id: learning_xp, metric: learning, per: 15, xp: 10, stat: INT, daily_cap: 80}
+  - {id: deep_work_xp, metric: deep_work, per: 30, xp: 12, stat: FOCUS, daily_cap: 144}
+
+# -----------------------------------------------------------------------------
+#  BUFFS & DEBUFFS
+#  Active on every day `when` holds; each effect multiplies a stat that day
+#  (0.8 = -20%, 1.1 = +10%). `reason` is shown in the app and may use:
+#    {value} {value_hm} {target} {target_hm} {metric}
+#  taken from the first comparison in `when` ({value_hm} prints minutes as
+#  "5h 10m"). Leave `reason` out to get an automatic one.
+# -----------------------------------------------------------------------------
+buffs:
+  - id: sleep_deprived
+    name: Sleep Deprived
+    kind: debuff
+    icon: "😵"
+    description: Under 6h of sleep last night
+    when: {metric: sleep, op: "<", value: 360}
+    effects: [{stat: INT, multiplier: 0.8}, {stat: FOCUS, multiplier: 0.9}]
+    reason: "Slept {value_hm} (< {target_hm})"
+
+  - id: well_rested
+    name: Well Rested
+    kind: buff
+    icon: "😴"
+    description: 7h 30m of sleep or more
+    when: {metric: sleep, op: ">=", value: 450}
+    effects: [{stat: VIT, multiplier: 1.1}, {stat: INT, multiplier: 1.05}]
+    reason: "Slept {value_hm} (≥ {target_hm})"
+
+  - id: stuffy_air
+    name: Stuffy Air
+    kind: debuff
+    icon: "🌫️"
+    description: Average CO2 above 1000 ppm. Open a window!
+    when: {metric: co2, field: avg, op: ">", value: 1000}
+    effects: [{stat: FOCUS, multiplier: 0.85}, {stat: INT, multiplier: 0.9}]
+    reason: "Average CO2 {value} ppm (> {target} ppm)"
+
+  - id: in_the_zone
+    name: In the Zone
+    kind: buff
+    icon: "🧘"
+    description: Two hours or more of deep work
+    when: {metric: deep_work, op: ">=", value: 120}
+    effects: [{stat: FOCUS, multiplier: 1.15}]
+    reason: "{value_hm} of deep work"
+
+  - id: couch_potato
+    name: Couch Potato
+    kind: debuff
+    icon: "🛋️"
+    description: Yesterday had under 3,000 steps and no workout
+    when:
+      all:
+        - {metric: steps, op: "<", value: 3000, offset_days: 1}
+        - not: {metric: workout, op: ">", value: 0, offset_days: 1}
+    effects: [{stat: STR, multiplier: 0.85}, {stat: VIT, multiplier: 0.95}]
+    reason: "Yesterday: only {value} steps and no workout"
+
+  - id: momentum
+    name: Momentum
+    kind: buff
+    icon: "🔥"
+    description: Worked out for 30 minutes or more yesterday
+    # `offset_days: 1` looks at yesterday, so this buff is already active in
+    # the morning, before today's data has arrived.
+    when: {metric: workout, op: ">=", value: 30, offset_days: 1}
+    effects: [{stat: STR, multiplier: 1.05}, {stat: VIT, multiplier: 1.05}]
+    reason: "Yesterday's {value_hm} workout keeps you going"
+
+  - id: runners_high
+    name: Runner's High
+    kind: buff
+    icon: "🏃"
+    description: A workout of 30 minutes or more today
+    when: {metric: workout, op: ">=", value: 30}
+    effects: [{stat: STR, multiplier: 1.1}, {stat: FOCUS, multiplier: 1.05}]
+    reason: "{value_hm} workout"
+
+  - id: doomscrolling
+    name: Doomscrolling
+    kind: debuff
+    icon: "📱"
+    description: More than 6h of screen time
+    when: {metric: screen_time, op: ">", value: 360}
+    effects: [{stat: FOCUS, multiplier: 0.85}]
+    reason: "{value_hm} of screen time (> {target_hm})"
+
+  - id: good_vibes
+    name: Good Vibes
+    kind: buff
+    icon: "😊"
+    description: Average mood of 4 or more
+    when: {metric: mood, field: avg, op: ">=", value: 4}
+    effects: [{stat: VIT, multiplier: 1.05}, {stat: FOCUS, multiplier: 1.05}]
+    reason: "Mood {value}/5"
+
+# -----------------------------------------------------------------------------
+#  DAILY QUESTS
+#  A quest is complete when `<field of metric> <op> <target>` holds that day,
+#  and grants `xp` once (plus stat XP when `stat` is set).
+#  `weekdays` limits the days a quest appears (default: every day).
+# -----------------------------------------------------------------------------
+quests:
+  - {id: walk_8k, title: "Walk 8,000 steps", description: Get moving, stat: STR,
+     metric: steps, op: ">=", target: 8000, xp: 50}
+  - {id: sweat_session, title: "Work out for 30 minutes", description: Any sport counts, stat: STR,
+     metric: workout, op: ">=", target: 30, xp: 60, weekdays: [mon, tue, wed, thu, fri, sat]}
+  - {id: sleep_7h, title: "Sleep 7 hours", description: Counts toward the day you wake up, stat: VIT,
+     metric: sleep, op: ">=", target: 420, xp: 40}
+  - {id: ship_it, title: "Make a commit", description: "Ship something, however small", stat: INT,
+     metric: commit, op: ">=", target: 1, xp: 30, weekdays: [mon, tue, wed, thu, fri]}
+  - {id: code_2h, title: "Code for 2 hours", description: Hands on keyboard, stat: INT,
+     metric: coding_time, op: ">=", target: 120, xp: 50, weekdays: [mon, tue, wed, thu, fri]}
+  - {id: learn_20, title: "Learn for 20 minutes", description: "Read, watch or practise something new",
+     stat: INT, metric: learning, op: ">=", target: 20, xp: 40}
+  - {id: deep_work_90, title: "90 minutes of deep work", description: "Phone away, notifications off",
+     stat: FOCUS, metric: deep_work, op: ">=", target: 90, xp: 60, weekdays: [mon, tue, wed, thu, fri]}
+  - {id: screen_light, title: "Under 3h of screen time", description: Look at something far away,
+     stat: FOCUS, metric: screen_time, op: "<=", target: 180, xp: 40}
+  - {id: fresh_air, title: "Keep CO2 under 800 ppm", description: Average over the day, stat: ENV,
+     metric: co2, field: avg, op: "<=", target: 800, xp: 30}
+
+# -----------------------------------------------------------------------------
+#  STREAKS
+#  Consecutive days on which `when` holds. `current` counts up to yesterday;
+#  the app shows separately whether today already counts.
+# -----------------------------------------------------------------------------
+streaks:
+  - {id: well_rested, name: Well Rested, when: {metric: sleep, op: ">=", value: 420}}
+  - {id: daily_walker, name: Daily Walker, when: {metric: steps, op: ">=", value: 8000}}
+  - {id: code_daily, name: Commit Streak, when: {metric: commit, op: ">=", value: 1}}
+  - {id: deep_focus, name: Deep Focus, when: {metric: deep_work, op: ">=", value: 60}}
+
+# -----------------------------------------------------------------------------
+#  ACHIEVEMENTS
+#  Unlock once, on the first day the criterion holds, granting `xp` (optional).
+#  Exactly one criterion per achievement:
+#    {total: {metric, field, gte}}   all-time total of a metric
+#    {streak: {id, gte}}             best streak (id from `streaks` above)
+#    {level: {gte}}                  character level
+#    {stat: {id, gte}}               a stat value reached on any day
+#    {days: {when: <condition>, gte}} number of days a condition held
+# -----------------------------------------------------------------------------
+achievements:
+  - {id: first_commit, title: "Hello, World", description: Make your first tracked commit, icon: "🎉",
+     xp: 100, criterion: {total: {metric: commit, field: sum, gte: 1}}}
+  - {id: hundred_commits, title: Centurion, description: 100 commits, icon: "💯",
+     xp: 300, criterion: {total: {metric: commit, gte: 100}}}
+  - {id: first_workout, title: First Sweat, description: Log your first workout, icon: "🏋️",
+     xp: 50, criterion: {total: {metric: workout, field: count, gte: 1}}}
+  - {id: marathon, title: Marathoner, description: Cover 42.2 km in total, icon: "🏅",
+     xp: 200, criterion: {total: {metric: distance, gte: 42195}}}
+  - {id: million_steps, title: One Million Steps, description: "A long, long walk", icon: "👣",
+     xp: 500, criterion: {total: {metric: steps, gte: 1000000}}}
+  - {id: deep_diver, title: Deep Diver, description: 100 hours of deep work, icon: "🤿",
+     xp: 300, criterion: {total: {metric: deep_work, gte: 6000}}}
+  - {id: sleep_week, title: Sleeping Beauty, description: 7 nights in a row with 7h+ of sleep, icon: "🛌",
+     xp: 200, criterion: {streak: {id: well_rested, gte: 7}}}
+  - {id: walker_30, title: Wanderer, description: "Walk 8,000 steps 30 days in a row", icon: "🥾",
+     xp: 400, criterion: {streak: {id: daily_walker, gte: 30}}}
+  - {id: commit_streak_14, title: Unstoppable Shipper, description: Commit 14 days in a row, icon: "🚢",
+     xp: 300, criterion: {streak: {id: code_daily, gte: 14}}}
+  - {id: level_5, title: Getting Started, description: Reach level 5, icon: "⭐",
+     xp: 100, criterion: {level: {gte: 5}}}
+  - {id: level_10, title: Veteran, description: Reach level 10, icon: "🌟",
+     xp: 250, criterion: {level: {gte: 10}}}
+  - {id: brainiac, title: Brainiac, description: Reach 80 INT, icon: "🧠",
+     xp: 200, criterion: {stat: {id: INT, gte: 80}}}
+  - {id: iron_body, title: Iron Body, description: Reach 90 STR, icon: "🦾",
+     xp: 200, criterion: {stat: {id: STR, gte: 90}}}
+  - {id: fresh_air_fiend, title: Fresh Air Fiend, description: 30 days with average CO2 at or below 800 ppm,
+     icon: "🌬️", xp: 150, criterion: {days: {when: {metric: co2, field: avg, op: "<=", value: 800}, gte: 30}}}
