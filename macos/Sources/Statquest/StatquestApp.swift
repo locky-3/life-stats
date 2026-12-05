@@ -3,18 +3,26 @@ import SwiftUI
 
 @main
 struct StatquestApp: App {
-    private var dashboard = State(wrappedValue: Dashboard())
-    private var model: Dashboard { dashboard.wrappedValue }
+    // `@State` is a macro in the macOS 27 SDK and its plugin ships only with Xcode, so state is
+    // declared as a plain `State` value to keep the app buildable with the Command Line Tools.
+    private var modelState = State(wrappedValue: AppModel())
+    private var model: AppModel { modelState.wrappedValue }
+
+    init() {
+        #if DEBUG
+        PageRenderer.runIfRequested(model)
+        #endif
+    }
 
     var body: some Scene {
-        WindowGroup {
-            DashboardView(model: model)
-                .frame(minWidth: 800, minHeight: 560)
+        Window("Statquest", id: "main") {
+            RootView(model: model)
+                .frame(minWidth: 860, minHeight: 580)
         }
-        .defaultSize(width: 1080, height: 760)
+        .defaultSize(width: 1120, height: 780)
         .commands {
             CommandGroup(after: .toolbar) {
-                Button("Odśwież Statquest") { Task { await model.refresh() } }
+                Button("Reload Data") { Task { await model.refresh() } }
                     .keyboardShortcut("r")
                     .disabled(model.refreshing)
             }
@@ -22,101 +30,82 @@ struct StatquestApp: App {
     }
 }
 
-@MainActor @Observable
-final class Dashboard {
-    let client = Client()
-    var health: Health?
-    var connectors: [String: Connector] = [:]
-    var data: [Source: SourceData] = [:]
-    var errors: [Source: String] = [:]
-    var profile: Profile?
-    var profileError: String?
-    var connectionError: String?
-    var refreshedAt: Date?
-    var refreshing = false
-    var syncing: Set<Source> = []
-    var syncErrors: [Source: String] = [:]
+/// Outcome of the last manual sync of a source, shown next to its refresh button.
+enum SyncNote: Equatable {
+    case finished(Date, events: Int)
+    case failed(String)
+}
 
+@MainActor @Observable
+final class AppModel {
+    static let serverKey = "serverAddress"
+
+    private(set) var server: ServerAddress
+    private(set) var snapshot = Snapshot()
+    private(set) var refreshing = false
+    private(set) var syncing: Set<Source> = []
+    private(set) var syncNotes: [Source: SyncNote] = [:]
+    private var avatars: [Int: NSImage] = [:]
+    private var generation = 0
+    private var pending = false
+
+    init() {
+        let saved = UserDefaults.standard.string(forKey: Self.serverKey).flatMap(ServerAddress.init)
+        server = saved ?? .standard
+    }
+
+    private let transport = URLSessionTransport()
+    var client: Client { Client(server: server, transport: transport) }
+
+    /// Reloads everything. A call made while a reload runs queues one more pass, so data
+    /// requested after a sync or a server change is never dropped.
     func refresh() async {
-        guard !refreshing else { return }
+        guard !refreshing else {
+            pending = true
+            return
+        }
         refreshing = true
         defer { refreshing = false }
-        do {
-            async let nextHealth = client.health()
-            async let nextConnectors = client.connectors()
-            let (health, connectors) = try await (nextHealth, nextConnectors)
-            if self.health?.demoMode != health.demoMode {
-                data = [:]
-                profile = nil
-            }
-            self.health = health
-            self.connectors = Dictionary(uniqueKeysWithValues: connectors.map { ($0.id, $0) })
-            connectionError = nil
-
-            await withTaskGroup(of: Void.self) { group in
-                for source in Source.allCases {
-                    group.addTask { await self.refreshSource(source) }
-                }
-                group.addTask { await self.refreshProfile() }
-            }
-            refreshedAt = .now
-        } catch is CancellationError {
-            return
-        } catch {
-            if !Task.isCancelled { connectionError = error.localizedDescription }
-        }
+        repeat {
+            pending = false
+            let started = generation
+            let next = await Loader(client: client).load()
+            if started == generation { snapshot = next } else { pending = true }
+        } while pending && !Task.isCancelled
     }
 
-    private func refreshSource(_ source: Source) async {
-        let connector = connectors[source.rawValue]
-        let real = source == .appleHealth ? (connector?.eventsTotal ?? 0) > 0 : connector?.enabled == true
-        let demo = health?.demoMode == true && !real
-        guard demo || real || (source == .appleHealth && connector?.enabled == true) else {
-            data.removeValue(forKey: source)
-            errors.removeValue(forKey: source)
-            return
-        }
-        if data[source]?.isDemo != demo { data.removeValue(forKey: source) }
-        do {
-            data[source] = try await client.source(source, demo: demo)
-            errors.removeValue(forKey: source)
-        } catch {
-            if !Task.isCancelled { errors[source] = error.localizedDescription }
-        }
-    }
-
-    private func refreshProfile() async {
-        guard connectors[Source.github.rawValue]?.enabled == true else {
-            profile = health?.demoMode == true ? .demo : nil
-            profileError = nil
-            return
-        }
-        if profile?.login == Profile.demo.login { profile = nil }
-        do {
-            profile = try await client.profile()
-            profileError = nil
-        } catch {
-            if !Task.isCancelled { profileError = error.localizedDescription }
-        }
-    }
-
+    /// Starts a manual pull and reloads only after the sync history reports the run finished.
     func sync(_ source: Source) async {
-        guard syncing.insert(source).inserted else { return }
+        guard source.isPullable, syncing.insert(source).inserted else { return }
         defer { syncing.remove(source) }
-        syncErrors.removeValue(forKey: source)
+        syncNotes[source] = nil
         do {
-            try await client.sync(source)
-            if !refreshing {
-                await refresh()
-            } else {
-                await refreshSource(source)
-            }
+            let run = try await client.sync(source)
+            syncNotes[source] = .finished(run.finishedAt ?? .now, events: run.eventsIngested)
         } catch {
-            if !Task.isCancelled { syncErrors[source] = error.localizedDescription }
+            syncNotes[source] = .failed(Failure(error).message)
         }
+        await refresh()
     }
 
-    var timeZone: TimeZone {
-        health.flatMap { TimeZone(identifier: $0.timezone) } ?? .current
+    /// Returns false when the text is not a loopback HTTP address.
+    func setServer(_ text: String) -> Bool {
+        guard let address = ServerAddress(text) else { return false }
+        if address != server {
+            server = address
+            generation += 1
+            snapshot = Snapshot()
+            avatars = [:]
+            UserDefaults.standard.set(address.description, forKey: Self.serverKey)
+            Task { await refresh() }
+        }
+        return true
+    }
+
+    func avatar(_ id: Int) async -> NSImage? {
+        if let cached = avatars[id] { return cached }
+        guard let data = try? await client.avatar(id: id), let image = NSImage(data: data) else { return nil }
+        avatars[id] = image
+        return image
     }
 }
