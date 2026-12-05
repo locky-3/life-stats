@@ -7,13 +7,14 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 | ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | — |
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @929022b | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (5; #5 narrowed by decision 0011). Orchestrator r2: APPROVE (superseded by Codex findings). Claude fixing |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 162 tests, gitleaks green. Follow-up queued (decision 0009) |
-| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @3b50f79 | 2 · fix round 1 | Codex: REQUEST_CHANGES (6). Orchestrator: REQUEST_CHANGES (0006). Claude fixing |
-| ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @372c332 | 2 · re-review r2 | Fix r1 done (215 tests, rebased on main). Claude re-review running; orchestrator r2 check |
+| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @d5eba25 | 2 · re-review r2 | Fix r1 done (7 items, 152 tests, layout + bundle checks). Codex re-review running |
+| ws-connectors-b | Codex / gpt-6.2-sol (high) | main @2a94d89 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 221 tests, gitleaks green |
 | ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @527850a | 1 · building (resumed) | Continue from partial: CI, e2e, Makefile, README, CONNECTORS.md |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- **ws-connectors-b merged** → integration → main (2a94d89), pushed. ws-frontend fix r1 done (d5eba25) → Codex re-review r2 launched.
 - ws-engine Codex r2: REQUEST_CHANGES (1-day window morning reset, stale fallback cache across failed rebuild, history vs day-read mismatch after midnight, float version, numeric edges). Decision 0011 narrows numeric edges → contract §7.1 9–10 amended (297d0cb). Fix r2 launched (Claude).
 - ws-connectors-b fix r1 done (372c332, green) → Claude re-review r2 launched.
 - ws-engine fix r1 done; ws-core test assumed the engine stub → orchestrator test-only fix on main (decision 0010, a3560a4). Engine rebased (c1d9e2c), orchestrator trial: APPROVE; Codex re-review r2 launched.
