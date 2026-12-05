@@ -1,19 +1,20 @@
 # Status board
 
-_Last updated: 2026-12-05 (connectors-a fix r1 running)_
+_Last updated: 2026-12-05 (ws-core MERGED + pushed)_
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
-| ws-core | Codex / gpt-6.2-sol (high) | feat/ws-core @edd8bb4 | 2 · re-review r2 | fix r1 done (86 tests). Orchestrator: APPROVE. Claude round-2 review running |
+| ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: ruff/mypy/86 tests/gitleaks green |
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine | 2 · fix round 1 | Codex: REQUEST_CHANGES (5). Orchestrator: REQUEST_CHANGES (2) + decision 0006. Claude fixing |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | feat/ws-connectors-a | 2 · fix round 1 | Claude: REQUEST_CHANGES (webhook overwrite, wakatime gaps, github look-back). Orchestrator: REQUEST_CHANGES (mock). Codex fixing |
-| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @a2f7a85 | 2 · review queued | Orchestrator: REQUEST_CHANGES (decision 0006). Codex review waits for a slot |
+| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @a2f7a85 | 2 · review | Orchestrator: REQUEST_CHANGES (0006). Codex reviewer running |
 | ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @6c74a7d | 2 · review queued | built ✅ (55 tests). Proposals deferred (decision 0007). Claude review waits for a slot |
 | ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs | 1 · building | Docker, compose, CI, e2e, README, CONNECTORS.md |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- **ws-core merged** → integration → main (bae788a), pushed to origin. Codex frontend review launched.
 - ws-connectors-a Claude review: REQUEST_CHANGES (3 data-loss bugs with xfails) → fix r1 launched (Codex).
 - ws-core fix r1 done; orchestrator rebased on main (fixed a ruff line-length slip in its own schema commit, 9d0161a) → APPROVE; Claude round-2 review launched. Orchestrator frontend review: REQUEST_CHANGES (adopt 0006).
 - ws-frontend built (a2f7a85), proposal → decision 0006 (HistoryDay.buff_kinds). ws-engine Codex review: REQUEST_CHANGES → fix r1 (Claude). ws-connectors-a Claude review launched. ws-connectors-b built (6c74a7d), proposals deferred (0007). ws-devops-docs launched.
@@ -36,4 +37,5 @@ _none_
 - [0005](decisions/0005-incomplete-today.md): incomplete current day
 - [0006](decisions/0006-history-buff-kinds.md): HistoryDay.buff_kinds
 - [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
+- [0008](decisions/0008-incremental-merge-gate.md): merge gate until e2e exists
 - [ADR 0001](../docs/ADR/0001-architecture-baseline.md): architecture baseline
