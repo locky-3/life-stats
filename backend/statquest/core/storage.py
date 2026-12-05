@@ -62,6 +62,7 @@ def source_daily_metrics(
     end: date,
     kinds: list[str] | None,
 ) -> list[DailyMetric]:
+    # Match the dbt models' local day and aggregation rules on just this source's raw events.
     end_kinds = [kind.id for kind in METRIC_KINDS.values() if kind.day_anchor == "end"]
     with db.connect() as con:
         rows = con.execute(

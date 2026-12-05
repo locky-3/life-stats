@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import hmac
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
-import httpx
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from starlette.requests import ClientDisconnect
@@ -14,10 +13,12 @@ from starlette.requests import ClientDisconnect
 from statquest.api import schemas
 from statquest.api.runtime import CurrentRuntime
 from statquest.api.upload import MIB, payload_headers, read_upload
-from statquest.connectors.github.profile import get_profile
+from statquest.connectors.github.profile import AVATAR_MEDIA_TYPES, MAX_AVATAR_ID, get_avatar, get_profile
 from statquest.contracts import (
     METRIC_KINDS,
     Connector,
+    ConnectorConfigError,
+    ConnectorError,
     ConnectorMode,
     PayloadError,
     PushPayload,
@@ -103,46 +104,57 @@ async def manual_entry(body: schemas.ManualEntryIn, runtime: CurrentRuntime) -> 
     return event
 
 
-@router.get("/connectors/github/profile", response_model=schemas.GitHubProfile)
-async def github_profile(runtime: CurrentRuntime) -> schemas.GitHubProfile:
-    entry = registration(runtime, "github")
-    require_connector(entry, ConnectorMode.PULL)
-    login = entry.settings.get("username")
-    token = entry.settings.get("token")
-    if not login or not token:
+def github_read_registration(runtime: CurrentRuntime) -> Registration:
+    entry = runtime.registry.entries.get("github")
+    if entry is None or not entry.configured:
         raise HTTPException(409, "GitHub is not configured")
+    require_connector(entry, ConnectorMode.PULL)
+    return entry
+
+
+_GITHUB_READ_ERRORS: dict[int | str, dict[str, Any]] = {
+    409: {"model": schemas.ErrorResponse},
+    502: {"model": schemas.ErrorResponse},
+}
+
+
+@router.get("/connectors/github/profile", response_model=schemas.GitHubProfile, responses=_GITHUB_READ_ERRORS)
+async def github_profile(runtime: CurrentRuntime) -> schemas.GitHubProfile:
+    entry = github_read_registration(runtime)
     try:
-        return await get_profile(login, token)
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code in {401, 403}:
-            raise HTTPException(502, "GitHub refused profile access; check the configured token") from None
-        raise HTTPException(502, "GitHub profile is unavailable") from None
-    except (httpx.HTTPError, ValueError):
+        return await get_profile(entry.settings)
+    except ConnectorConfigError:
+        raise HTTPException(409, "GitHub configuration is invalid") from None
+    except ConnectorError:
         raise HTTPException(502, "GitHub profile is unavailable") from None
 
 
-@router.get("/connectors/github/avatar/{avatar_id}")
+@router.get(
+    "/connectors/github/avatar/{avatar_id}",
+    response_class=Response,
+    responses={
+        **_GITHUB_READ_ERRORS,
+        200: {
+            "content": {
+                media_type: {"schema": {"type": "string", "format": "binary"}}
+                for media_type in sorted(AVATAR_MEDIA_TYPES)
+            }
+        },
+    },
+)
 async def github_avatar(
-    avatar_id: Annotated[int, Path(gt=0, le=2**63 - 1)], runtime: CurrentRuntime
+    avatar_id: Annotated[int, Path(gt=0, le=MAX_AVATAR_ID)], runtime: CurrentRuntime
 ) -> Response:
-    require_connector(registration(runtime, "github"), ConnectorMode.PULL)
+    github_read_registration(runtime)
     try:
-        async with (
-            httpx.AsyncClient(timeout=5) as client,
-            client.stream("GET", f"https://avatars.githubusercontent.com/u/{avatar_id}?s=128") as upstream,
-        ):
-            upstream.raise_for_status()
-            media_type = upstream.headers.get("content-type", "").split(";")[0]
-            if media_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
-                raise HTTPException(502, "GitHub avatar is unavailable")
-            body = bytearray()
-            async for chunk in upstream.aiter_bytes(chunk_size=16_384):
-                body.extend(chunk)
-                if len(body) > 256 * 1024:
-                    raise HTTPException(502, "GitHub avatar is unavailable")
-    except httpx.HTTPError:
+        body, media_type = await get_avatar(avatar_id)
+    except ConnectorError:
         raise HTTPException(502, "GitHub avatar is unavailable") from None
-    return Response(bytes(body), media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
+    return Response(
+        body,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/connectors", response_model=list[schemas.ConnectorInfo])
