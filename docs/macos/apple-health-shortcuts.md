@@ -101,16 +101,52 @@ So an afternoon nap counts toward the **next** day, together with the night that
 (The export import assigns a nap to the day it ends; Shortcuts assigns whole windows, so the two
 differ only for naps that end between 12:00 and midnight.)
 
-1. `Today` = start of today. `Window start` = `Today` − 12 hours (12:00 yesterday).
-   `Window end` = `Today` + 12 hours (12:00 today). Set `Cutover`; clamp `Window start`.
-2. *Find Health Samples* where **Type** is Sleep Analysis, **End Date** *is after* `Window start`,
+**Build both noon boundaries from the calendar date, never as midnight ± 12 hours.** *Get Start
+of Day* followed by *Adjust Date* + 12 hours adds twelve *elapsed* hours, which is not 12:00 on
+the two days a year when the clocks change. In Europe/Warsaw on 29 March 2026 (clocks go forward)
+it gives 13:00, so the window ending that day overlaps the next one by an hour and a nap ending at
+12:30 can be counted twice. On 25 October 2026 (clocks go back) it gives 11:00, leaving an hour
+that no window covers, so a nap ending at 11:30 is lost. Writing the date with the time 12:00 and
+reading it back as a date gives local noon on that calendar day, with that day's own offset.
+
+1. *Date* → **Current Date** → *Set Variable* `Now`.
+2. `Window end` (12:00 today):
+   *Format Date* `Now` → Date Format **Custom**, format string `yyyy-MM-dd` (time **None**).
+   *Text* `[Formatted Date] 12:00` → *Get Dates from Input* → *Set Variable* `Window end`.
+3. `Window start` (12:00 yesterday):
+   *Adjust Date* `Now` → **Subtract** 1 **day**; *Format Date* that → Custom `yyyy-MM-dd`.
+   *Text* `[Formatted Date] 12:00` → *Get Dates from Input* → *Set Variable* `Window start`.
+   (The automation runs around noon, so subtracting one day always lands on yesterday's date,
+   even on a 23- or 25-hour day. Only the date part of that result is used.)
+4. Set `Cutover`; clamp `Window start`.
+5. *Find Health Samples* where **Type** is Sleep Analysis, **End Date** *is after* `Window start`,
    **End Date** *is before* `Window end`, **Source** is your Watch, and **Value** is not *In Bed*
    and not *Awake* (keep *Asleep*, *Core*, *Deep*, *REM*).
-3. *Repeat with Each* sample: *Get Details* **Duration**, convert to **minutes**, add to a list;
+6. *Repeat with Each* sample: *Get Details* **Duration**, convert to **minutes**, add to a list;
    then *Calculate Statistics* → **Sum** = minutes asleep.
-4. *Dictionary*: `type` = `sleep`, `value` = minutes asleep, `start` = `Window start`,
-   `end` = `Window end` (ISO 8601), `aggregate` = `true`.
-5. Send it.
+7. *Dictionary*: `type` = `sleep`, `value` = minutes asleep, `start` = `Window start`,
+   `end` = `Window end` (each through *Format Date* → *ISO 8601* with time, so each carries its
+   own offset), `aggregate` = `true`.
+8. Send it.
+
+*Get Dates from Input* reads text without an offset in the iPhone's current time zone, which is
+why the iPhone must use the server's time zone (see the setup). Because tomorrow's run builds its
+`Window start` from the same calendar date that today's run used for `Window end`, the two are
+the **same instant**: neighbouring windows never overlap and never leave a gap. Around the clock
+changes the windows simply have a different length:
+
+| Wake-up day (Europe/Warsaw) | `start` | `end` | Length |
+|---|---|---|---|
+| 29 March 2026 | `2026-03-28T12:00:00+01:00` | `2026-03-29T12:00:00+02:00` | 23 h |
+| 30 March 2026 | `2026-03-29T12:00:00+02:00` | `2026-03-30T12:00:00+02:00` | 24 h |
+| 25 October 2026 | `2026-10-24T12:00:00+02:00` | `2026-10-25T12:00:00+01:00` | 25 h |
+| 26 October 2026 | `2026-10-25T12:00:00+01:00` | `2026-10-26T12:00:00+01:00` | 24 h |
+
+The Mac app does not send sleep itself, but `SleepWindow` in StatquestKit models exactly this
+construction, and `swift run StatquestKitChecks` checks the rows above plus every day of 2026 in
+five time zones (each window ends at local 12:00:00 and starts where the previous one ended). As
+with every recipe, a sample ending exactly on 12:00:00 matches neither strict filter: it can be
+skipped, never counted twice.
 
 The window ends at 12:00 today, so the total counts toward **today, the day you woke up**, the
 same rule the server applies to imported sleep. The fixed window keeps the identity stable:

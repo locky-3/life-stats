@@ -56,9 +56,14 @@ Credentials go into the server's `.env`, never into the app. Restart the server 
 **Settings → Data sources** shows each connector's state, last sync and last error. *Sync now*
 (GitHub, Spotify) asks the server for an import, waits until the sync history reports that run
 as finished (or failed), and only then reloads, so the numbers you see include the new data. If
-the run has not finished after about three minutes, or the history cannot be read, the app says
-the result is not confirmed yet and does not reload; reload later with ⌘R. Changing the server
-address cancels running syncs and discards their results.
+the run has not finished within three minutes, or the history cannot be read, the app says the
+result is not confirmed yet, releases the button and does not reload; reload later with ⌘R. The
+three minutes are measured as elapsed time from the server's acceptance, with slow history
+requests counted against them (polls every 2 s, at most 90; no new poll starts after the
+deadline), so even a server that answers each history read only at the 15-second request timeout
+releases the button within about 3 min 15 s. Changing the server address cancels running syncs
+and discards their results; a sync is always sent to the server that was selected when you
+pressed the button, and one that has not been sent yet when you switch is never sent.
 
 ## What the states mean
 

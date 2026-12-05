@@ -713,6 +713,273 @@ await harness.run("contribution levels and totals never overflow") {
     try expectEqual(Profile.demo(endingAt: now).calendarTotal, Profile.demo(endingAt: now).totalContributions)
 }
 
+print("Review round 2: sleep windows across daylight saving (finding 1)")
+
+let warsaw = TimeZone(identifier: "Europe/Warsaw")!
+
+func instant(_ iso: String) throws -> Date { try Date.ISO8601FormatStyle().parse(iso) }
+
+/// RFC 3339 with the zone's offset at that instant, as the recipe sends `start` / `end`.
+func iso(_ date: Date, _ zone: TimeZone) -> String {
+    let formatter = ISO8601DateFormatter()
+    formatter.timeZone = zone
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.string(from: date)
+}
+
+await harness.run("sleep windows on 29 March 2026 meet at local noon (23-hour window)") {
+    let day = try unwrap(SleepWindow.window(endingOnDayOf: try instant("2026-03-29T10:30:00Z"), in: warsaw))
+    let next = try unwrap(SleepWindow.window(endingOnDayOf: try instant("2026-03-30T10:30:00Z"), in: warsaw))
+    try expectEqual(iso(day.start, warsaw), "2026-03-28T12:00:00+01:00")
+    try expectEqual(iso(day.end, warsaw), "2026-03-29T12:00:00+02:00")
+    try expectEqual(day.duration, 23 * 3600)
+    try expectEqual(next.start, day.end) // the same boundary instant, no overlap
+    // The reviewer's nap ending 12:30 on 29 March: exactly one window (half-open [start, end)).
+    let nap = try instant("2026-03-29T10:30:00Z")
+    let windows = [day, next].filter { $0.start <= nap && nap < $0.end }
+    try expectEqual(windows, [next])
+    // midnight + 12 h, the old recipe, lands at 13:00 on this day; the model must not.
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = warsaw
+    let midnightPlus12 = calendar.startOfDay(for: nap).addingTimeInterval(12 * 3600)
+    try expectEqual(iso(midnightPlus12, warsaw), "2026-03-29T13:00:00+02:00")
+    try expect(day.end != midnightPlus12)
+}
+
+await harness.run("sleep windows on 25 October 2026 meet at local noon (25-hour window)") {
+    let day = try unwrap(SleepWindow.window(endingOnDayOf: try instant("2026-10-25T09:00:00Z"), in: warsaw))
+    let next = try unwrap(SleepWindow.window(endingOnDayOf: try instant("2026-10-26T11:00:00Z"), in: warsaw))
+    try expectEqual(iso(day.start, warsaw), "2026-10-24T12:00:00+02:00")
+    try expectEqual(iso(day.end, warsaw), "2026-10-25T12:00:00+01:00")
+    try expectEqual(day.duration, 25 * 3600)
+    try expectEqual(next.start, day.end)
+    // The reviewer's nap ending 11:30 on 25 October is in that day's window, not dropped.
+    let nap = try instant("2026-10-25T10:30:00Z")
+    try expectEqual([day, next].filter { $0.start <= nap && nap < $0.end }, [day])
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = warsaw
+    let midnightPlus12 = calendar.startOfDay(for: nap).addingTimeInterval(12 * 3600)
+    try expectEqual(iso(midnightPlus12, warsaw), "2026-10-25T11:00:00+01:00")
+}
+
+await harness.run("consecutive sleep windows tile every day of 2026 in several zones") {
+    let zones = ["Europe/Warsaw", "America/New_York", "Australia/Lord_Howe", "America/Santiago", "UTC"]
+    for identifier in zones {
+        let zone = try unwrap(TimeZone(identifier: identifier))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        var day = try unwrap(SleepWindow.noon(DateComponents(year: 2026, month: 1, day: 1), in: zone))
+        var previous: DateInterval?
+        for _ in 0..<366 {
+            let window = try unwrap(SleepWindow.window(endingOnDayOf: day, in: zone))
+            let end = calendar.dateComponents([.hour, .minute, .second], from: window.end)
+            try expect(end.hour == 12 && end.minute == 0 && end.second == 0, "\(identifier) \(window.end)")
+            try expect(window.duration >= 22 * 3600 && window.duration <= 26 * 3600, "\(identifier) \(window)")
+            if let previous { try expect(previous.end == window.start, "\(identifier) gap/overlap at \(window.start)") }
+            previous = window
+            day = try unwrap(calendar.date(byAdding: .day, value: 1, to: day))
+        }
+    }
+}
+
+print("Review round 2: queued sync after a server switch (finding 2)")
+
+await harness.run("a sync queued in the same turn as a server switch sends no POST to A or B") {
+    // Ignores cancellation, like a response racing the cancel: only the store's own guards
+    // can keep the POST from being sent.
+    let transport = HandlerTransport(honorsCancellation: false) { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":5}"#) }
+        if request.url?.path == "/api/v1/connectors/github/runs" { return (200, runJSON(5, "github", status: "ok")) }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, sleep: { _ in })
+    let serverB = try unwrap(ServerAddress("http://127.0.0.1:9000"))
+    // Same main-actor turn: the sync task cannot start before the switch.
+    store.sync(.github)
+    store.setServer(serverB)
+    await quiesce()
+    try expectEqual(transport.count("POST :9000/api/v1/connectors/github/sync"), 0)
+    try expectEqual(transport.count("POST :8080/api/v1/connectors/github/sync"), 0)
+    try expectEqual(transport.requests.count, 0)
+    try expect(store.syncing.isEmpty)
+    try expectEqual(store.syncNotes[.github], nil)
+    // Positive control: a sync the user starts on B does reach B, once.
+    store.sync(.github)
+    await store.settle()
+    try expectEqual(transport.count("POST :9000/api/v1/connectors/github/sync"), 1)
+    try expectEqual(transport.count("POST :8080/api/v1/connectors/github/sync"), 0)
+}
+
+await harness.run("an old sync released while B's sync runs neither ends nor overwrites B's sync") {
+    let gateA = Gate()
+    let gateB = Gate()
+    let transport = HandlerTransport(honorsCancellation: false) { request in
+        let port = request.url?.port
+        if request.httpMethod == "POST" { return (202, port == 9000 ? #"{"run_id":6}"# : #"{"run_id":5}"#) }
+        if request.url?.path == "/api/v1/connectors/github/runs" {
+            if port == 8080 {
+                await gateA.wait()
+                return (200, runJSON(5, "github", status: "ok", events: 99))
+            }
+            await gateB.wait()
+            return (200, runJSON(6, "github", status: "ok", events: 7))
+        }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, sleep: { _ in await Task.yield() })
+    store.sync(.github)
+    try await eventually("A's poll never started") { await gateA.arrivals > 0 }
+    store.setServer(try unwrap(ServerAddress("http://127.0.0.1:9000")))
+    store.sync(.github)
+    try await eventually("B's poll never started") { await gateB.arrivals > 0 }
+    // A unwinds while B's sync is in flight. Only the generation comparison tells A's task
+    // that the `syncTasks` slot now belongs to B.
+    await gateA.release()
+    await quiesce()
+    try expect(store.syncing.contains(.github), "A's late unwind must not end B's running sync")
+    try expectEqual(store.syncNotes[.github], nil)
+    store.sync(.github) // a second press while B runs is ignored, not a duplicate POST
+    await gateB.release()
+    await store.settle()
+    guard case .finished(_, let events) = store.syncNotes[.github] else {
+        throw CheckFailure(description: "expected B's finished note, got \(String(describing: store.syncNotes[.github]))")
+    }
+    try expectEqual(events, 7)
+    try expectEqual(transport.count("POST :9000/api/v1/connectors/github/sync"), 1)
+    try expectEqual(transport.count("GET :9000/api/v1/health"), 1)
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 0)
+    try expectEqual(store.publishedLoads, 1)
+}
+
+await harness.run("an old sync released after B's sync finished leaves B's result alone") {
+    let gateA = Gate()
+    let transport = HandlerTransport(honorsCancellation: false) { request in
+        let port = request.url?.port
+        if request.httpMethod == "POST" { return (202, port == 9000 ? #"{"run_id":6}"# : #"{"run_id":5}"#) }
+        if request.url?.path == "/api/v1/connectors/github/runs" {
+            if port == 8080 {
+                await gateA.wait()
+                return (200, runJSON(5, "github", status: "error", error: "from A"))
+            }
+            return (200, runJSON(6, "github", status: "ok", events: 7))
+        }
+        return liveAnswer(request, zone: port == 9000 ? "Asia/Tokyo" : "UTC")
+    }
+    let store = Store(transport: transport, sleep: { _ in await Task.yield() })
+    store.sync(.github)
+    try await eventually("A's poll never started") { await gateA.arrivals > 0 }
+    store.setServer(try unwrap(ServerAddress("http://127.0.0.1:9000")))
+    store.sync(.github)
+    await store.settle()
+    let finished = store.syncNotes[.github]
+    try expectEqual(store.publishedLoads, 1)
+    await gateA.release()
+    await quiesce()
+    try expectEqual(store.syncNotes[.github], finished)
+    try expectEqual(store.publishedLoads, 1)
+    try expectEqual(store.snapshot.health?.timezone, "Asia/Tokyo")
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 0)
+    try expect(store.syncing.isEmpty)
+}
+
+print("Review round 2: sync poll deadline (finding 3)")
+
+/// Monotonic fake time: sleeping and slow requests advance it explicitly.
+final class FakeUptime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Duration = .seconds(1_000)
+    private var pauses: [Duration] = []
+    var now: Duration { lock.withLock { current } }
+    var slept: [Duration] { lock.withLock { pauses } }
+    func advance(_ by: Duration) { lock.withLock { current += by } }
+    func sleep(_ by: Duration) { lock.withLock { pauses.append(by); current += by } }
+    var uptime: Uptime { { self.now } }
+}
+
+await harness.run("slow history reads stop polling at the elapsed deadline, not the attempt count") {
+    let clock = FakeUptime()
+    // Every history read takes 100 s (fake time), like a server answering at the timeout.
+    let slow = HandlerTransport { request in
+        clock.advance(.seconds(100))
+        return (200, runJSON(9, "spotify", status: "running"))
+    }
+    let client = Client(transport: slow, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    let start = clock.now
+    let error = try await expectThrows {
+        try await client.waitForRun(.spotify, id: 9, interval: .seconds(2), deadline: .seconds(180), attempts: 90)
+    }
+    try expectEqual(error as? ClientError, .syncPending)
+    // Reads at 0 s and 102 s; at 202 s the deadline has passed, so no third read.
+    try expectEqual(slow.requests.count, 2)
+    try expectEqual(clock.now - start, .seconds(202))
+    try expectEqual(clock.slept, [.seconds(2)])
+}
+
+await harness.run("the last pause is shortened to end at the deadline") {
+    let clock = FakeUptime()
+    let transport = HandlerTransport { _ in (200, runJSON(9, "spotify", status: "running")) }
+    let client = Client(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    _ = try await expectThrows {
+        try await client.waitForRun(.spotify, id: 9, interval: .seconds(50), deadline: .seconds(180), attempts: 90)
+    }
+    try expectEqual(clock.slept, [.seconds(50), .seconds(50), .seconds(50), .seconds(30)])
+    try expectEqual(transport.requests.count, 4) // at 0, 50, 100, 150 s
+    let finishing = HandlerTransport { _ in
+        clock.now >= .seconds(1_000 + 180 + 170)
+            ? (200, runJSON(9, "spotify", status: "ok", events: 2))
+            : (200, runJSON(9, "spotify", status: "running"))
+    }
+    let client2 = Client(transport: finishing, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    let run = try await client2.waitForRun(.spotify, id: 9, interval: .seconds(10), deadline: .seconds(180))
+    try expectEqual(run.eventsIngested, 2) // a run finishing just before the deadline is seen
+}
+
+await harness.run("a store sync against a slow history releases Sync now at the deadline") {
+    let clock = FakeUptime()
+    let transport = HandlerTransport { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":7}"#) }
+        if request.url?.path.hasSuffix("/runs") == true {
+            clock.advance(.seconds(15)) // the request timeout, every time
+            return (503, #"{"detail":"busy","errors":[]}"#)
+        }
+        return liveAnswer(request)
+    }
+    // Production defaults: 2 s interval, 90 attempts, 180 s deadline.
+    let store = Store(transport: transport, sleep: { clock.sleep($0) }, uptime: clock.uptime)
+    let start = clock.now
+    store.sync(.spotify)
+    try expect(store.syncing.contains(.spotify))
+    await store.settle()
+    try expect(store.syncing.isEmpty)
+    try expectEqual(store.syncNotes[.spotify], .unconfirmed(SyncNote.unconfirmedMessage))
+    let reads = transport.count("GET :8080/api/v1/connectors/spotify/runs")
+    // 15 s reads + 2 s pauses: 11 reads reach 185 s; the attempt count alone would allow 90.
+    try expectEqual(reads, 11)
+    try expect(clock.now - start <= .seconds(180 + 15), "released \(clock.now - start) after the POST")
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 0)
+}
+
+await harness.run("a real-time slow history is released near the deadline") {
+    let transport = HandlerTransport { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":7}"#) }
+        if request.url?.path.hasSuffix("/runs") == true {
+            try await Task.sleep(for: .milliseconds(100))
+            return (503, #"{"detail":"busy","errors":[]}"#)
+        }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, pollInterval: .milliseconds(10), pollAttempts: 1_000,
+                      pollDeadline: .milliseconds(250))
+    let started = ContinuousClock.now
+    store.sync(.spotify)
+    await store.settle()
+    let elapsed = ContinuousClock.now - started
+    try expectEqual(store.syncNotes[.spotify], .unconfirmed(SyncNote.unconfirmedMessage))
+    let reads = transport.count("GET :8080/api/v1/connectors/spotify/runs")
+    try expect(reads >= 2 && reads <= 3, "\(reads) reads")
+    try expect(elapsed < .seconds(2), "took \(elapsed)")
+}
+
 print("\n\(harness.passed) passed, \(harness.failed.count) failed")
 if !harness.failed.isEmpty {
     print("Failed: " + harness.failed.joined(separator: ", "))

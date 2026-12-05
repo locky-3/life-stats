@@ -157,7 +157,9 @@ or weakened). Logic that was in the app target moved into StatquestKit so it can
    generation check itself is exercised): A's sync poll neither blocks nor writes into B and B
    can sync at once; A's finished note and pending load are dropped and B's load is published;
    an old avatar response neither returns nor refills B's cache. Mutation check: removing the
-   generation guards makes these checks fail.
+   generation guards makes these checks fail. *(Corrected in fix round 2: that held only when the
+   generation **and** cancellation guards were removed together; removing the generation
+   comparisons alone passed. Round 2 adds a check that fails on exactly that mutation.)*
 5. **Medium, cancelled refresh.** Reloads now run in a task owned by the store, not by the
    calling window; callers only await it. A closing window can no longer cancel a load or
    publish a cancellation-derived failure, and a reload queued by the reopened window is served
@@ -196,3 +198,80 @@ The scratch backend for the smoke test was started on `127.0.0.1:8767` with a th
 and a random token held only in the scratchpad; I stopped only that PID (its uvicorn child exited
 with it) and deleted the token file. Not verified: real window interaction, live GitHub/Spotify
 accounts, the Shortcuts recipes on an iPhone, and Docker (not run).
+
+## Fix round 2 (Codex review round 2, REQUEST_CHANGES at `0e268db`)
+
+All three findings fixed; 47 → 57 checks. The 47 existing check bodies are unchanged (the diff
+of `StatquestKitChecks` contains only added lines).
+
+1. **Medium, sleep windows at daylight-saving changes.** The recipe no longer computes midnight
+   ± 12 h. `docs/macos/apple-health-shortcuts.md` now builds both boundaries from the calendar
+   date: *Format Date* `yyyy-MM-dd` → *Text* `… 12:00` → *Get Dates from Input* (today for
+   `Window end`, `Now` − 1 day for `Window start`), so today's end and tomorrow's start are the
+   same instant. The guide explains why ± 12 h fails (Warsaw 29 March → 13:00, overlap and double
+   count; 25 October → 11:00, gap and lost nap) and has a table of the exact `start`/`end` strings
+   for 29/30 March and 25/26 October 2026 (23 h and 25 h windows). The app sends no sleep itself,
+   but the new `SleepWindow` in StatquestKit (`Days.swift`) models the construction and the checks
+   use it to verify the guide: both DST days in Europe/Warsaw (exact RFC 3339 strings, lengths,
+   shared boundary, the reviewer's 12:30 and 11:30 naps each in exactly one window, and that
+   midnight + 12 h really gives 13:00 / 11:00), and every day of 2026 in Warsaw, New York,
+   Lord Howe (30-minute DST), Santiago and UTC (ends at 12:00:00 local, no gaps or overlaps).
+   Not run in Shortcuts on an iPhone: whether *Get Dates from Input* reads `yyyy-MM-dd 12:00` in
+   the device zone is per Apple's documentation, not tested on a device.
+2. **Medium, a queued sync could POST to the new server.** `Store.sync` now captures the client
+   (server) and generation synchronously, in the main-actor turn where the user pressed the
+   button, and passes them to the task. `runSync` checks generation **and** cancellation before
+   the POST, so a task queued before a `setServer` sends nothing. New check: `sync(.github)` and
+   `setServer(B)` in the same turn with a cancellation-ignoring transport → zero POSTs to B,
+   zero to A, zero requests at all, no note; then a positive control: a sync started on B
+   reaches B exactly once.
+3. **Medium, slow history kept the button busy.** `Client.waitForRun` has an elapsed-time
+   `deadline` (default `Client.syncDeadline` = 180 s), measured with an injectable monotonic
+   `Uptime` clock (`ContinuousClock`, not wall time), next to the existing attempt cap (90).
+   History requests count against it, no new read starts after it, and the last pause is
+   shortened to end at it, so the button is released within the deadline plus at most one
+   history request (≤ 15 s timeout). `Store` takes `pollDeadline` and `uptime`. `install.md`
+   states this exactly. Checks: (fake clock) 100 s history reads → 2 reads and pending at 202 s
+   instead of 90 reads; 50 s interval → pauses `[50, 50, 50, 30]` and 4 reads; a run that turns
+   `ok` just before the deadline is still returned; a `Store` with production defaults and 503s
+   that each take 15 s → unconfirmed after 11 reads, ≤ 195 s, no reload; and a real-time run with
+   100 ms reads and a 250 ms deadline → released in < 2 s with 2–3 reads.
+
+**Generation comparisons are now independently checked.** New check "an old sync released while
+B's sync runs neither ends nor overwrites B's sync": A's poll is held, the server switches,
+B's sync starts and is held, A is released. Only the generation comparison in `runSync`'s
+`defer` stops A's late unwind from clearing B's `syncTasks` slot (it is the one comparison that
+cancellation cannot replace). A further check holds A until B's sync has finished and reloaded,
+then releases A: B's note, snapshot and load count stay unchanged.
+
+### Mutation results (isolated scratch copy, each mutation alone, then `swift run StatquestKitChecks`)
+
+| Mutation | Result |
+|---|---|
+| Remove **only** the generation comparisons in `Store` (all 6, cancellation checks kept) | 56 passed, **1 failed** (A's late unwind ended B's sync) |
+| Remove the pre-POST guard (client still bound) | 56 passed, **1 failed** (POST reached A) |
+| Round-1 code path: no pre-POST guard, client read when the task starts | 56 passed, **1 failed** (POST reached B, the reviewer's bug) |
+| Attempt count only, no deadline | 53 passed, **4 failed** |
+| Deadline checked before sleeping only, last pause not shortened | 56 passed, **1 failed** |
+| Sleep window = midnight ± 12 h | 54 passed, **3 failed** |
+| Remove **only** the cancellation checks in `Store` (generation kept) | 57 passed, 0 failed |
+
+The last row is expected: `setServer` is the only place that cancels this work and it always bumps
+the generation, so the generation comparison alone is sufficient. The cancellation checks
+duplicate it as a backup. They also stop network work early: the cancel ends the URLSession
+request and `waitForRun` calls `checkCancellation`. They do not provide separate protection. In
+`drain`, the sync result guards and `avatar`, the generation and cancellation checks each guard
+against the same stale results, so removing either one alone is not detected there. The pre-POST
+and `defer` positions are covered as shown above.
+
+### Gate (fix round 2, this machine, 2026-12-06, Command Line Tools only, Apple Swift 6.4.2)
+
+| Step | Result |
+|---|---|
+| `rm -rf .build dist && swift build -c release` (macos/) | Build complete; only the known CLT linker search-path warnings |
+| `swift run StatquestKitChecks` | **57 passed, 0 failed**, exit 0, on 8 consecutive runs (plus 5 earlier runs during development) |
+| `./build-app.sh` + `codesign --verify --strict dist/Statquest.app` | built and verified; `plutil -lint` Info.plist OK |
+| `gitleaks detect --no-banner` (repo root) | no leaks |
+
+No backend was started this round. Not verified: real window interaction, live GitHub/Spotify
+accounts, the Shortcuts recipes on an iPhone, Docker.

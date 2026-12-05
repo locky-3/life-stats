@@ -34,21 +34,36 @@ public final class URLSessionTransport: NSObject, HTTPTransport, URLSessionTaskD
     }
 }
 
+private let uptimeOrigin = ContinuousClock.now
+
+/// Monotonic time since an arbitrary origin; used for elapsed-time deadlines (never wall time,
+/// so changing the system clock cannot stretch or cut a deadline). Checks inject a fake.
+public typealias Uptime = @Sendable () -> Duration
+
+public let systemUptime: Uptime = { ContinuousClock.now - uptimeOrigin }
+
 /// Typed client for the Statquest API on a loopback server. It never sends credentials:
 /// connector secrets stay in the server's `.env`.
 public struct Client: Sendable {
     public let server: ServerAddress
     private let transport: any HTTPTransport
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let uptime: Uptime
+
+    /// How long `waitForRun` polls by default, measured as elapsed time (history requests
+    /// included), not as a number of polls.
+    public static let syncDeadline: Duration = .seconds(180)
 
     public init(
         server: ServerAddress = .standard,
         transport: any HTTPTransport = URLSessionTransport(),
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        uptime: @escaping Uptime = systemUptime
     ) {
         self.server = server
         self.transport = transport
         self.sleep = sleep
+        self.uptime = uptime
     }
 
     public func url(_ path: String, query: [String: String] = [:]) -> URL { server.url(path, query: query) }
@@ -103,11 +118,13 @@ public struct Client: Sendable {
 
     /// Starts a manual pull and returns only after the sync history reports the accepted run
     /// as finished. Throws `syncFailed` for an `error` run and `syncPending` when no terminal
-    /// result was seen within `attempts` polls.
+    /// result was seen before `deadline` elapsed or within `attempts` polls.
     @discardableResult
-    public func sync(_ source: Source, interval: Duration = .seconds(2), attempts: Int = 90) async throws -> SyncRun {
+    public func sync(
+        _ source: Source, interval: Duration = .seconds(2), deadline: Duration = syncDeadline, attempts: Int = 90
+    ) async throws -> SyncRun {
         let runId = try await startSync(source)
-        return try await waitForRun(source, id: runId, interval: interval, attempts: attempts)
+        return try await waitForRun(source, id: runId, interval: interval, deadline: deadline, attempts: attempts)
     }
 
     /// `POST /connectors/{id}/sync`; returns the accepted run id.
@@ -118,13 +135,27 @@ public struct Client: Sendable {
 
     /// Polls the sync history until run `id` is terminal. A history read that fails after the
     /// run was accepted is retried like a running run: it says nothing about the run itself.
+    ///
+    /// Polling stops at whichever comes first: `deadline` of elapsed time since the call (slow
+    /// history requests count against it, so a server that answers every read in 15 s still
+    /// releases the caller after about `deadline`), or `attempts` history reads. No new read
+    /// starts once the deadline has passed and the last pause is shortened to end at it, so the
+    /// call returns within `deadline` plus at most one history request (≤ 15 s request timeout).
+    ///
     /// Throws `syncFailed` for an `error` run, `syncPending` when no terminal status was seen,
     /// and `CancellationError` when the calling task is cancelled.
     public func waitForRun(
-        _ source: Source, id: Int, interval: Duration = .seconds(2), attempts: Int = 90
+        _ source: Source, id: Int, interval: Duration = .seconds(2), deadline: Duration = syncDeadline,
+        attempts: Int = 90
     ) async throws -> SyncRun {
+        let started = uptime()
         for attempt in 0..<max(attempts, 1) {
-            if attempt > 0 { try await sleep(interval) }
+            if attempt > 0 {
+                let remaining = deadline - (uptime() - started)
+                guard remaining > .zero else { break }
+                try await sleep(min(interval, remaining))
+                guard uptime() - started < deadline else { break }
+            }
             try Task.checkCancellation()
             let history: [SyncRun]
             do {

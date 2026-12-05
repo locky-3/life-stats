@@ -18,7 +18,10 @@ public enum SyncNote: Equatable, Sendable {
 /// Everything the window shows, and the work that keeps it current. All state belongs to one
 /// server *generation*: switching the server starts a new generation, cancels the old one's
 /// loads, syncs and avatar requests, and every result is checked against its generation after
-/// each `await`, so nothing from server A is ever shown for server B.
+/// each `await`, so nothing from server A is ever shown for server B. Work is also bound to its
+/// generation when it is *started*: a sync captures the client of the server the user pressed
+/// *Sync now* for, so even a queued task that only begins running after a switch can never
+/// address the new server.
 ///
 /// Reloads run in a task the store owns, not in the caller's task. Closing a window therefore
 /// never cancels a reload that another window (or a sync) is waiting for, and cancelled work is
@@ -38,6 +41,8 @@ public final class Store {
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let pollAttempts: Int
+    @ObservationIgnored private let pollDeadline: Duration
+    @ObservationIgnored private let uptime: Uptime
     @ObservationIgnored private var pending = false
     @ObservationIgnored private var currentLoad: Task<Snapshot, Never>?
     @ObservationIgnored private var avatars: [Int: Data] = [:]
@@ -52,7 +57,9 @@ public final class Store {
         now: @escaping @Sendable () -> Date = { .now },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         pollInterval: Duration = .seconds(2),
-        pollAttempts: Int = 90
+        pollAttempts: Int = 90,
+        pollDeadline: Duration = Client.syncDeadline,
+        uptime: @escaping Uptime = systemUptime
     ) {
         self.server = server
         self.transport = transport
@@ -61,9 +68,11 @@ public final class Store {
         self.sleep = sleep
         self.pollInterval = pollInterval
         self.pollAttempts = pollAttempts
+        self.pollDeadline = pollDeadline
+        self.uptime = uptime
     }
 
-    public var client: Client { Client(server: server, transport: transport, sleep: sleep) }
+    public var client: Client { Client(server: server, transport: transport, sleep: sleep, uptime: uptime) }
     public var refreshing: Bool { refreshTask != nil }
     public var syncing: Set<Source> { Set(syncTasks.keys) }
 
@@ -130,17 +139,25 @@ public final class Store {
     // MARK: Sync
 
     /// Starts a manual pull of `source`. Data reloads only after the sync history confirms a
-    /// terminal result for the accepted run.
+    /// terminal result for the accepted run, or the poll deadline (about three minutes of
+    /// elapsed time) passes.
     public func sync(_ source: Source) {
         guard source.isPullable, syncTasks[source] == nil else { return }
+        // Bind the work to the server and generation the user pressed *Sync now* for. The task
+        // may only start running after a later `setServer` in the same main-actor turn; it
+        // must then neither read the new server's client nor send anything.
         let started = generation
+        let client = self.client
         syncNotes[source] = nil
-        syncTasks[source] = Task { await self.runSync(source, generation: started) }
+        syncTasks[source] = Task { await self.runSync(source, client: client, generation: started) }
     }
 
-    private func runSync(_ source: Source, generation started: Int) async {
+    private func runSync(_ source: Source, client: Client, generation started: Int) async {
+        // Only the current generation's task owns the `syncTasks` slot; an old task unwinding
+        // late must not clear a sync the user started on the new server.
         defer { if generation == started { syncTasks[source] = nil } }
-        let client = self.client
+        // A task queued before a server switch starts here already superseded: send nothing.
+        guard generation == started, !Task.isCancelled else { return }
         let runId: Int
         do {
             runId = try await client.startSync(source)
@@ -153,7 +170,9 @@ public final class Store {
         let note: SyncNote
         let terminal: Bool
         do {
-            let run = try await client.waitForRun(source, id: runId, interval: pollInterval, attempts: pollAttempts)
+            let run = try await client.waitForRun(
+                source, id: runId, interval: pollInterval, deadline: pollDeadline, attempts: pollAttempts
+            )
             note = .finished(run.finishedAt ?? now(), events: run.eventsIngested)
             terminal = true
         } catch ClientError.syncFailed(let detail) {

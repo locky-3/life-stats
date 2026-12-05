@@ -132,3 +132,38 @@ extension Array where Element == Metric {
         filter { $0.kind == kind && $0.count > 0 }.max { $0.day < $1.day }
     }
 }
+
+/// Reference model of the sleep recipe in `docs/macos/apple-health-shortcuts.md`. The app does
+/// not send sleep itself; checks use this to prove the documented window construction.
+///
+/// The window for wake-up day *D* runs from local 12:00 on *D − 1* to local 12:00 on *D*. Both
+/// ends are built from calendar date components (year, month, day, hour 12), **not** as
+/// midnight ± 12 hours: on a daylight-saving day midnight + 12 h is 11:00 or 13:00, which makes
+/// neighbouring windows overlap or leave a gap. Built from components, window *D*'s end and
+/// window *D + 1*'s start are the same instant, so every sample end falls in exactly one window
+/// (23 h long on spring-forward days, 25 h on fall-back days).
+public enum SleepWindow {
+    /// Local 12:00 on calendar day `day` (`year`, `month`, `day` components) in `zone`.
+    public static func noon(_ day: DateComponents, in zone: TimeZone) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        var parts = DateComponents(year: day.year, month: day.month, day: day.day)
+        parts.hour = 12
+        return calendar.date(from: parts)
+    }
+
+    /// The window whose wake-up day is the local calendar day containing `date`.
+    public static func window(endingOnDayOf date: Date, in zone: TimeZone) -> DateInterval? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let today = calendar.dateComponents([.year, .month, .day], from: date)
+        // Noon exists on every day (transitions happen at night), so stepping back one calendar
+        // day from noon lands on the previous date.
+        guard let end = noon(today, in: zone),
+              let previous = calendar.date(byAdding: .day, value: -1, to: end),
+              let start = noon(calendar.dateComponents([.year, .month, .day], from: previous), in: zone),
+              start < end
+        else { return nil }
+        return DateInterval(start: start, end: end)
+    }
+}
