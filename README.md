@@ -21,7 +21,7 @@ It runs as a single container on your own machine. No account, no cloud, no tele
 
 ## Quickstart (2 minutes)
 
-You need Docker with Compose v2 (Docker Desktop, Colima, OrbStack or plain Docker Engine).
+You need Docker with Compose v2.24 or newer (Docker Desktop, Colima, OrbStack or plain Docker Engine).
 
 ```bash
 git clone https://github.com/locky-3/life-stats.git statquest
