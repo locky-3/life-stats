@@ -1,15 +1,23 @@
 # Status board
 
-_Last updated: 2026-12-05 19:37 Europe/Warsaw._
+_Last updated: 2026-12-05 19:40 Europe/Warsaw._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
-| ws-core | Codex | main | 3 · merged | Demo cleanup follow-up `d5012ed` built. Opus review could not start due to its usage limit. |
-| ws-engine | Claude Opus / Codex review | feat/ws-engine @0b92862 | 2 · approved | XP-floor amendment completed. Codex final review `4d8d995` APPROVE. Preparing local integration. |
+| ws-core | Codex | main | 3 · merged | Demo cleanup `d5012ed`: tests and orchestrator review pass. Required cross-provider review failed to start because Opus reported a usage limit through 23:30 Warsaw time. |
+| ws-engine | Claude Opus / Codex review | integration | 3 · integrated | XP-floor amendment complete. Codex and orchestrator approved. |
 | ws-connectors-a | Codex / Claude review | main @07333d3 | 3 · merged | Mock follow-up (decision 0009) merged with Claude and orchestrator approval. |
-| ws-frontend | Claude Opus; Codex takeover | feat/ws-frontend @e945790 | 2 · recheck | Added rejection and regression tests for out-of-range manual timestamps in the mock. Independent recheck requested. |
+| ws-frontend | Claude Opus; Codex takeover | integration | 3 · integrated | Final timestamp correction independently rechecked and approved. |
 | ws-connectors-b | Codex / Claude review | main @2a94d89 | 3 · merged | Claude and orchestrator approved. |
-| ws-devops-docs | Claude Opus; Codex takeover | feat/ws-devops-docs @44a89c0 | 2 · review round 2 | Addressed six required review findings and requested an independent re-review. |
+| ws-devops-docs | Claude Opus; Codex takeover | integration | 3 · integrated | Three review rounds complete. Codex and orchestrator approved. |
+
+The combined candidate (including the pending demo cleanup) passed 513 backend tests, 178 frontend tests,
+14 script tests, 11 Playwright tests, lint, type checks, the production build and Gitleaks. Playwright passed
+again after the final DevOps correction, with `COMPOSE_PROFILES=mqtt` set and only the isolated app started.
+A fresh-clone Docker run verified the default demo on localhost and confirmed that disabling demo preserved
+a manual entry and edited rules. GitHub-hosted CI was not run and nothing was pushed during this takeover.
+Once the demo cleanup receives cross-provider approval, merge it into integration, update the README switch
+instructions per decision 0012, run the final gate and fast-forward main locally.
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
