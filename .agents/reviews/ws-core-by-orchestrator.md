@@ -26,3 +26,12 @@ Author reports ruff/format/mypy/pytest (53)/gitleaks green; the cross-provider r
 
 VERDICT: REQUEST_CHANGES
 1. Rebase on `main` and implement decision 0003 (events cursor + demo auto-mode) with tests.
+
+---
+## Round 2 (head `edd8bb4`, rebased on main by the orchestrator)
+Re-ran it myself after the rebase: ruff ✅, format ✅, mypy ✅, pytest 86 passed ✅, gitleaks ✅.
+Decision 0003 verified: `EventsPage.next_cursor` (urlsafe base64 key), `test_events_cursor_pages_through_timestamp_ties`,
+`test_events_cursor_rejects_malformed_values`, and the demo matrix tests (`test_demo_auto_real_sources`,
+`test_passive_webhook_does_not_disable_demo_until_configured`). Required item 1 is resolved.
+
+VERDICT: APPROVE
