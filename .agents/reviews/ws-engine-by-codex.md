@@ -1,0 +1,47 @@
+# ws-engine review by Codex
+
+Reviewed `feat/ws-engine` at `6466ba89819b84ccde6239bfab5f134f3ba4a9cd` against `main:CONTRACTS.md` at `527871a97ffa63e719e901bf97bbab110573dacf`, including decision 0004 (§7.1).
+
+## Summary
+
+The standard pipeline works on ordinary inputs. The shipped rules produce both buffs and debuffs with the demo connector. Independent checks found contract failures in rules validation, rules-save results, dbt connection isolation, requested-day reads, and evaluator boundaries.
+
+## Checks run
+
+| Check | Result |
+|---|---|
+| `cd backend && uv sync` | Python 3.12.16 and 96 packages. DuckDB 2.0.1, dbt-core 1.12.8, dbt-duckdb 1.11.1 worked together. |
+| `uv run ruff check .` and `uv run ruff format --check .` | Passed. 25 files already formatted. |
+| `uv run mypy` | Passed on 14 source files. |
+| `uv run pytest` | 168 passed in 17.31 s, including the performance test in the default suite. |
+| `uv run pytest -q -s tests/engine/test_performance.py` | 100,375 events. Recompute took 1.92 s cold and 0.66 s warm, both under 10 s. |
+| `gitleaks detect --no-banner --redact` | 45 commits scanned. Zero leaks found. |
+| `git diff --stat main...feat/ws-engine` and `git diff --check main...feat/ws-engine` | 25 changed files within owned paths or report/proposal exceptions. Clean whitespace check. Dependency files unchanged. |
+
+### Deliverables and independent checks
+
+- **dbt models and runner.** The project aggregates `raw_events` into the contracted columns, tests nulls and the daily key, derives end-anchored kinds from the metric catalogue, and builds in-process with a temporary profile. I checked Warsaw at both 2026 DST transitions. At 22:30 UTC, the March 29 sample correctly belongs to March 30 local time while the October 25 sample remains on October 25. Two samples from the repeated 02:30 local hour both counted (600 and 1,200 ppm, average 900) and cross-midnight sleep landed on the local wake day. Daily metrics and history matched across a repeat build. A real missing-source failure returned `ok=False` with an error and a child process could then open the file. The suite also verifies release after success.
+- **Evaluator and explanations.** I hand-checked a three-day STR window with daily scores 40 and 85 and a gap in between. Base 62.5 × 0.8 × 1.1 yielded 55, also the seven-day delta from the pre-tracking baseline. The completed Wednesday quest granted 40 XP, the walking rule granted its capped 30 XP, and two achievements granted 30 and 115 XP on the same day. Character XP 235 gave level 3, 20 XP into it, and next-level cost 132. STR XP 90 gave level 2, 40 XP into it, and next-level cost 56. The first matching title won and the next day granted no achievement XP. After a gap, the streak reported current 0, best 1 and active on Wednesday, then current 1, best 2 and active on Thursday. The reason rendered as “Slept 5h 10m (< 6h)”. The suite covers explanation bullets for missing inputs, smoothing, modifiers and clamping.
+- **Rules and security.** The default file passes. The models cover metric, stat and streak references, unique IDs, condition shapes, unknown fields and section caps. The parser constructs through a `yaml.SafeLoader` subclass. Tests reject unsafe tags, recursive aliases, expanded node/depth excess and text over the byte limit. Engine SQL binds data values, validates and quotes timezones, and builds with dbt telemetry disabled. The malformed-scalar and duplicate-key cases below are missing from the suite.
+- **Service and persistence.** The factory signature matches the contract and every protocol method is exercised against the schema models. The suite verifies transaction rollback after a partial `game_*` rewrite, concurrent reads during rebuild, and rules metadata from the persisted snapshot. Same-directory replacement, invalid-input preservation and rename-failure cleanup are covered. Save/recompute sequencing and the day-specific fallback have gaps below.
+- **Defaults and docs.** The defaults include five contracted stats, 8 XP rules, 8 buffs/debuffs, 9 quests, 4 streaks, 14 achievements and a 15-title ladder. Using the initial pull from `feat/ws-connectors-a` at `ae0be5a` with the clock frozen to 2026-10-26 22:00 in Warsaw, I recomputed 16,543 events and saw both a buff and a debuff in the last three days. The configuration comments and report cookbook explain edits, conditions, units and leveling with examples.
+
+## Major findings
+
+1. **A valid save reports success after recompute fails.** `backend/statquest/engine/service.py:173`. Starting with a saved character snapshot, I changed the character name and forced dbt to fail. `save_rules()` returned normally, the YAML contained the new name, and `character()` still showed the old name. The API on `feat/ws-core` (`backend/statquest/api/game.py:89`) returns `valid=True` in this case, and its runtime records a fresh recompute timestamp (`backend/statquest/core/game.py:67`). The replacement also happens outside `db.lock`. I paused save A just after replacement, ran save B, then resumed A. Both saves returned successfully and both rebuilds consumed B's rules. Serialize replacement with evaluation and surface an application failure so callers can distinguish saved text from applied rules.
+2. **The reentrant lock permits a live connection during dbt.** `backend/statquest/engine/service.py:111` and `backend/statquest/contracts.py:319`. I called `recompute()` inside `with db.connect()` on the same thread. It returned `ok=True` and the outer connection remained usable, confirming that dbt ran with another connection open. Core's normal ingestion closes its connection before requesting recompute. The service's lock alone cannot enforce the invariant in §1 and deliverable 3. Prevent a nested call from invoking dbt with a live connection and cover the failure path.
+3. **Rules validation can raise raw exceptions or silently accept invalid types and duplicate keys.** `backend/statquest/engine/rules.py:63`, `:369` and `:390`. Replacing the default fixture's name with an unquoted `2026-02-30` lets `ValueError` escape from the YAML constructor. The validation API expects an error list. `!!int nope` also throws, and a string containing an unpaired surrogate throws at the byte-limit check. `version: true`, `target: true`, and `target: "10000"` each returned an empty error list. Two explicit `<<` merge keys in one stat input also validated despite §7.1's duplicate-key restriction. Ensure invalid inputs produce validation errors, enforce the scalar types in the schema, and make the merge-key handling honor duplicate detection.
+4. **Day-specific reads return a stale streak and can select an ineligible title.** `backend/statquest/engine/service.py:230`, `:253` and `:268`. With a 480-minute sleep on the last computed day and an inactive streak the previous day, requesting the very next day returned `current=0`; yesterday's active run should give 1 under §7.1. A custom file whose only title was `{min_level: 3, title: Veteran only}` gave that title to a level-1 character on a pre-data day. The contract calls for “Novice”. On post-compute dates the character also reports no active buffs while the returned stat modifiers still include the old buffs. Apply the requested-day semantics consistently to fallback reads, including the first-match and positive-top-stat checks.
+5. **Thresholds and leveling differ from §7/§7.1.** `backend/statquest/engine/evaluator.py:189`, `:210`, `:248`, `:310` and `:451`. With base XP 1, growth 1 and 999 earned XP, the evaluator returned level 999 with an already full progress bar (1 of 1 XP). The formula gives level 1000 with 0 XP into it, and the rules accept level 1000 criteria. With `per=1`, 0.9999999995 raw units granted XP for a full unit. A valid rule with `per=1e-308` and `daily_cap=10` raised `OverflowError` on 10 raw units before applying the cap. A strict `359.9999999 < 360` comparison returned false and `1e-10 == 0` returned true despite the specified relative tolerance. A stat with only one input at 39,999 of 50,000 scored 79.998% by the formula, yet the evaluator rounded it to 80 and granted an achievement requiring 80. Preserve computational precision through rules evaluation, use the specified threshold behaviors, and align the supported XP domain with the leveling formula and persistence.
+
+## Minor findings
+
+- `backend/statquest/engine/rules.py:352`. A cached alias path uses `depth + height`, which counts its root twice. A 24-level document with a shared list failed validation while the same expanded tree written inline passed. Use the same depth convention for direct and aliased nodes.
+- `backend/dbt/models/marts/daily_metrics.sql:7`. Two events for the same custom kind in different units are summed and labeled with one unit. For example, 1 km followed by 500 m becomes 501 m. An equal timestamp also leaves unit selection without an explicit tie-breaker. Clarify the unit policy for custom kinds with the contract owner and cover the result with a test.
+
+VERDICT: REQUEST_CHANGES
+1. Serialize each rules save with its rebuild and surface failed application to the API caller.
+2. Ensure dbt runs with no other connection open, including for same-thread callers.
+3. Return validation errors for malformed scalar inputs and enforce schema scalar types and duplicate-key rejection.
+4. Apply requested-day streak, title and modifier semantics in service fallback reads.
+5. Align leveling, XP, comparison and stat achievement boundaries with §7/§7.1 and add regression coverage.
