@@ -16,3 +16,15 @@ VERDICT: REQUEST_CHANGES
 2. Apple Health import: skip (and count/report) individual malformed records — unknown units, bad numbers, end < start — instead of aborting the whole import; support `Cal`/`cal`/`yd` conversions; un-xfail Claude's test.
 3. Shortcuts: prevent iPhone+Watch double counting (documented aggregated shortcut and/or optional `source` field folded into the dedupe id), with docs and a test.
 4. Spotify: a local-file play without a track id must not fail the pull; test it.
+
+---
+
+# Round 2 (orchestrator) — head ad834dd
+
+Read `_sleep_events` (2 h session gap, asleep-only minutes, overlap counted once, identity from session bounds)
+and the Claude round-2 edge-case tests (consecutive nights, afternoon nap, iPhone+Watch overlap, DST night).
+All four required fixes are in. Accepted limitations (documented, non-blocking): an evening nap within 2 h of
+bedtime merges into the night; a partial earlier import of a night followed by a fuller one yields a second
+session id (full-history exports are unaffected); bare-XML imports of ~1 GB may stall the loop briefly.
+
+VERDICT: APPROVE
