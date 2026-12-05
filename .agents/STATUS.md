@@ -4,16 +4,17 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
-| ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | — |
+| ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | Follow-up queued: demo cleanup (decision 0012) |
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @929022b | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (5; #5 narrowed by decision 0011). Orchestrator r2: APPROVE (superseded by Codex findings). Claude fixing |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Follow-up 0009 (Codex) building on feat/ws-connectors-a-followup |
 | ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @44718c9 | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (503 notice hidden during retry; mock manual ts; mock cursor Unicode). Claude fixing |
 | ws-connectors-b | Codex / gpt-6.2-sol (high) | main @2a94d89 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 221 tests, gitleaks green |
-| ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @527850a | 1 · building (resumed) | Continue from partial: CI, e2e, Makefile, README, CONNECTORS.md |
+| ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @d5b4bd8 | 2 · review | Built ✅ (trial: 449 backend + 152 frontend tests, docker build, e2e 11/11). Codex review running |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-devops-docs built (d5b4bd8; local trial e2e 11/11) → Codex review launched. Proposal demo-data-cleanup accepted (decision 0012, contract §4 amended); ws-core follow-up queued.
 - ws-frontend Codex r2: REQUEST_CHANGES (3) → fix r2 (Claude). Connectors-a follow-up 0009 launched (Codex).
 - **ws-connectors-b merged** → integration → main (2a94d89), pushed. ws-frontend fix r1 done (d5eba25) → Codex re-review r2 launched.
 - ws-engine Codex r2: REQUEST_CHANGES (1-day window morning reset, stale fallback cache across failed rebuild, history vs day-read mismatch after midnight, float version, numeric edges). Decision 0011 narrows numeric edges → contract §7.1 9–10 amended (297d0cb). Fix r2 launched (Claude).
@@ -45,6 +46,7 @@ _none_
 - [0005](decisions/0005-incomplete-today.md): incomplete current day
 - [0006](decisions/0006-history-buff-kinds.md): HistoryDay.buff_kinds
 - [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
+- [0012](decisions/0012-demo-data-cleanup.md): demo cleanup when demo turns off
 - [0011](decisions/0011-engine-numeric-range.md): engine numeric range
 - [0010](decisions/0010-core-test-engine-stub.md): core test vs engine stub
 - [0009](decisions/0009-mock-forced-workout.md): demo mock follow-up
