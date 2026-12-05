@@ -55,13 +55,20 @@ Credentials go into the server's `.env`, never into the app. Restart the server 
 
 **Settings → Data sources** shows each connector's state, last sync and last error. *Sync now*
 (GitHub, Spotify) asks the server for an import, waits until the sync history reports that run
-as finished (or failed), and only then reloads, so the numbers you see include the new data. If
+as finished (or failed), and then reloads, so the numbers you see include the new data. If
 the run has not finished within three minutes, or the history cannot be read, the app says the
 result is not confirmed yet, releases the button and does not reload; reload later with ⌘R. The
-three minutes are measured as elapsed time from the server's acceptance, with slow history
-requests counted against them (polls every 2 s, at most 90; no new poll starts after the
-deadline), so even a server that answers each history read only at the 15-second request timeout
-releases the button within about 3 min 15 s. Changing the server address cancels running syncs
+three minutes are measured as elapsed time from the server's acceptance, with history requests
+counted against them (polls every 2 s, at most 90; no new poll starts after the deadline). Every
+request is limited to 15 seconds in total, measured on a monotonic clock, and a history read may
+only use the time left before the deadline: a read still running at three minutes is cut off, even
+when the server keeps sending data slowly, and a result that arrives after the deadline counts as
+not confirmed. The button is released as soon as the outcome is known, **for every outcome**
+(finished, failed or not confirmed) and before the reload starts, so it stays busy at most three
+minutes after the server accepted the sync, and at most 3 min 15 s after you pressed it (the
+request that starts the sync also gives up after 15 s). That bound covers only the button: after
+a finished or failed run the reload continues in the background and the new numbers appear when it
+completes. Changing the server address cancels running syncs
 and discards their results; a sync is always sent to the server that was selected when you
 pressed the button, and one that has not been sent yet when you switch is never sent.
 

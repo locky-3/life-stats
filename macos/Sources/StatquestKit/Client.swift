@@ -1,6 +1,10 @@
 import Foundation
 
 /// Sends one HTTP request. `URLSession` is the production transport; checks inject fixtures.
+///
+/// Contract: `request.timeoutInterval` is a limit on the **total** elapsed time of the
+/// request. A transport answers or throws (`URLError(.timedOut)`) within it, even when the
+/// server keeps the response alive by sending data slowly.
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
@@ -20,10 +24,51 @@ public final class URLSessionTransport: NSObject, HTTPTransport, URLSessionTaskD
         super.init()
     }
 
+    /// URLSession's own request timeout is an *idle* timeout: it restarts whenever data
+    /// arrives, so a response trickling one byte at a time could run indefinitely. The
+    /// request is therefore bounded by an absolute monotonic deadline of
+    /// `request.timeoutInterval`, fixed when `send` starts (see `bounded`).
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request, delegate: self)
-        guard let http = response as? HTTPURLResponse else { throw ClientError.invalidResponse }
-        return (data, http)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(request.timeoutInterval))
+        return try await Self.bounded(until: deadline, clock: clock) {
+            let (data, response) = try await self.session.data(for: request, delegate: self)
+            guard let http = response as? HTTPURLResponse else { throw ClientError.invalidResponse }
+            return (data, http)
+        }
+    }
+
+    /// Runs `operation` against an absolute deadline on `clock`. If the timer wins, the
+    /// operation is cancelled and the call throws `URLError(.timedOut)`. A result that
+    /// completed at or after the deadline is discarded as well: the timer and the operation
+    /// race, and a late result must never count as an answer within the limit.
+    ///
+    /// The default timer sleeps until the instant with zero tolerance. A default-tolerance
+    /// sleep may fire late (macOS coalesces timers by about 10% of the interval), which let a
+    /// response through after its total timeout. Checks inject a timer that never fires.
+    public static func bounded<T: Sendable>(
+        until deadline: ContinuousClock.Instant,
+        clock: ContinuousClock = ContinuousClock(),
+        timer: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T?.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                if let timer {
+                    try await timer(deadline)
+                } else {
+                    try await Task.sleep(until: deadline, tolerance: .zero, clock: clock)
+                }
+                return nil
+            }
+            // Whichever finishes first decides; the other one is cancelled (an unfinished
+            // URLSession task is cancelled with it).
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let result = first else { throw URLError(.timedOut) }
+            guard clock.now < deadline else { throw URLError(.timedOut) }
+            return result
+        }
     }
 
     public func urlSession(
@@ -53,6 +98,9 @@ public struct Client: Sendable {
     /// How long `waitForRun` polls by default, measured as elapsed time (history requests
     /// included), not as a number of polls.
     public static let syncDeadline: Duration = .seconds(180)
+
+    /// Longest total time of one request (the transport enforces it; see `HTTPTransport`).
+    public static let requestTimeout: Duration = .seconds(15)
 
     public init(
         server: ServerAddress = .standard,
@@ -112,8 +160,11 @@ public struct Client: Sendable {
 
     // MARK: Sync
 
-    public func runs(_ connectorId: String, limit: Int = 20) async throws -> [SyncRun] {
-        try await get("connectors/\(connectorId)/runs", query: ["limit": String(limit)])
+    /// The sync history; `timeout` bounds the request's total duration.
+    public func runs(_ connectorId: String, limit: Int = 20, timeout: Duration = requestTimeout) async throws
+        -> [SyncRun]
+    {
+        try await get("connectors/\(connectorId)/runs", query: ["limit": String(limit)], timeout: timeout)
     }
 
     /// Starts a manual pull and returns only after the sync history reports the accepted run
@@ -136,11 +187,12 @@ public struct Client: Sendable {
     /// Polls the sync history until run `id` is terminal. A history read that fails after the
     /// run was accepted is retried like a running run: it says nothing about the run itself.
     ///
-    /// Polling stops at whichever comes first: `deadline` of elapsed time since the call (slow
-    /// history requests count against it, so a server that answers every read in 15 s still
-    /// releases the caller after about `deadline`), or `attempts` history reads. No new read
-    /// starts once the deadline has passed and the last pause is shortened to end at it, so the
-    /// call returns within `deadline` plus at most one history request (≤ 15 s request timeout).
+    /// Polling stops at whichever comes first: `deadline` of elapsed time since the call, or
+    /// `attempts` history reads. History requests count against the deadline: no new read
+    /// starts once it has passed, the last pause is shortened to end at it, and each read may
+    /// take at most the time left before it (and never more than `requestTimeout`); a read
+    /// still running then is cut off. The call therefore returns at `deadline` at the latest,
+    /// even when the server trickles a response that never completes.
     ///
     /// Throws `syncFailed` for an `error` run, `syncPending` when no terminal status was seen,
     /// and `CancellationError` when the calling task is cancelled.
@@ -154,16 +206,20 @@ public struct Client: Sendable {
                 let remaining = deadline - (uptime() - started)
                 guard remaining > .zero else { break }
                 try await sleep(min(interval, remaining))
-                guard uptime() - started < deadline else { break }
             }
+            let remaining = deadline - (uptime() - started)
+            guard remaining > .zero else { break }
             try Task.checkCancellation()
             let history: [SyncRun]
             do {
-                history = try await runs(source.rawValue)
+                history = try await runs(source.rawValue, timeout: min(Client.requestTimeout, remaining))
             } catch {
                 try Task.checkCancellation()
                 continue
             }
+            // A read that completed after the deadline is not an answer within the budget,
+            // even when it shows a terminal run: report it as unconfirmed.
+            guard uptime() - started <= deadline else { break }
             guard let run = history.first(where: { $0.id == id }) else { continue }
             switch run.status {
             case "ok": return run
@@ -200,14 +256,20 @@ public struct Client: Sendable {
         return try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(String(trimmed))
     }
 
-    private func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
-        let data = try await send(url(path, query: query), method: "GET")
+    private func get<T: Decodable>(
+        _ path: String, query: [String: String] = [:], timeout: Duration = requestTimeout
+    ) async throws -> T {
+        let data = try await send(url(path, query: query), method: "GET", timeout: timeout)
         return try Client.decoder().decode(T.self, from: data)
     }
 
-    private func send(_ url: URL, method: String, accept: String = "application/json") async throws -> Data {
+    private func send(
+        _ url: URL, method: String, accept: String = "application/json", timeout: Duration = requestTimeout
+    ) async throws -> Data {
         guard server.owns(url) else { throw ClientError.refusedURL }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var request = URLRequest(
+            url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout.timeInterval
+        )
         request.httpMethod = method
         request.setValue(accept, forHTTPHeaderField: "Accept")
         request.httpShouldHandleCookies = false
@@ -217,5 +279,13 @@ public struct Client: Sendable {
             throw ClientError.http(response.statusCode, message?.detail)
         }
         return data
+    }
+}
+
+extension Duration {
+    /// Seconds as `TimeInterval` (what `URLRequest.timeoutInterval` takes).
+    var timeInterval: TimeInterval {
+        let parts = components
+        return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
     }
 }
