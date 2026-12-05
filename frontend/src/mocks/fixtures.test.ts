@@ -45,8 +45,9 @@ describe("mock fixtures", () => {
     for (const def of STAT_DEFS) {
       const b: StatBreakdown = breakdownView(world, def.id)!;
       const total = b.inputs.reduce((a, i) => a + i.contribution, 0);
-      // ENV skips inputs without data, so its weights renormalise; the others sum exactly.
-      if (def.id !== "ENV") expect(total).toBeCloseTo(b.daily_score, 0);
+      expect(total).toBeCloseTo(b.daily_score, 0);
+      const weights = b.inputs.reduce((a, i) => a + i.weight, 0);
+      expect(weights).toBeCloseTo(1, 1);
       expect(b.explanation.length).toBeGreaterThan(0);
     }
     expect(breakdownView(world, "LUCK")).toBeNull();
@@ -92,5 +93,40 @@ describe("browser mock transport", () => {
     } finally {
       setTransport(null);
     }
+  });
+});
+
+describe("contract semantics mirrored by the mock (CONTRACTS.md §7.1)", () => {
+  it("counts streaks up to yesterday and reports today separately", () => {
+    const c = characterView(world, "Wren")!;
+    const deep = c.streaks.find((s) => s.id === "deep_diver")!;
+    // 2h 15m of deep work today: active today, but `current` only covers completed days.
+    expect(deep.active_today).toBe(true);
+    const yesterday = characterView(world, "Wren", "2026-12-04")!.streaks.find((s) => s.id === "deep_diver")!;
+    expect(deep.current).toBe(yesterday.active_today ? yesterday.current + 1 : 0);
+  });
+
+  it("skips inputs without data on the current day only", () => {
+    const today = breakdownView(world, "STR")!;
+    const workout = today.inputs.find((i) => i.metric === "workout")!;
+    expect(workout).toMatchObject({ raw_value: null, weight: 0, contribution: 0 });
+    expect(today.inputs.find((i) => i.metric === "steps")!.weight).toBe(1);
+  });
+
+  it("pages manual events with an opaque cursor", async () => {
+    const { createMockState, createHandlers } = await import("./handlers");
+    const { getResponse } = await import("msw");
+    const handlers = createHandlers(createMockState({ today: "2026-12-05" }));
+    const get = async (qs: string) =>
+      (await (await getResponse(handlers, new Request(`http://x/api/v1/events?${qs}`)))!.json()) as {
+        items: unknown[];
+        next_cursor: string | null;
+      };
+    const first = await get("source=manual&limit=2");
+    expect(first.items).toHaveLength(2);
+    expect(first.next_cursor).not.toBeNull();
+    const second = await get(`source=manual&limit=2&cursor=${first.next_cursor}`);
+    expect(second.items).toHaveLength(1);
+    expect(second.next_cursor).toBeNull();
   });
 });

@@ -36,10 +36,10 @@ describe("Stat breakdown (/stats/:statId)", () => {
     expect(within(panel).queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("shows input notes when data is missing", async () => {
+  it("skips inputs without data on the incomplete current day", async () => {
     renderRoute("/stats/STR");
     await screen.findByTestId("breakdown-inputs");
-    // No workout today in the fixtures.
-    expect(screen.getByText("No data today, counts as 0")).toBeInTheDocument();
+    // No workout today in the fixtures; the incomplete current day skips it (decision 0005).
+    expect(screen.getByText("No data yet today, skipped")).toBeInTheDocument();
   });
 });

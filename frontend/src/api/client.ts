@@ -225,8 +225,9 @@ export const api = {
   quests: (day?: ISODate) => request<Quest[]>("GET", "/quests", { query: { day } }),
   achievements: () => request<Achievement[]>("GET", "/achievements"),
   buffs: (day?: ISODate) => request<Buff[]>("GET", "/buffs", { query: { day } }),
-  events: (params: { source?: string; kind?: string; before?: string; limit?: number } = {}) =>
-    request<EventsPage>("GET", "/events", { query: params }),
+  events: (
+    params: { source?: string; kind?: string; before?: string; cursor?: string; limit?: number } = {},
+  ) => request<EventsPage>("GET", "/events", { query: params }),
   deleteEvent: (source: string, sourceEventId: string) =>
     request<null>("DELETE", `/events/${encodeURIComponent(source)}/${encodeURIComponent(sourceEventId)}`),
   createManualEntry: (entry: ManualEntryIn) => request<EventOut>("POST", "/manual-entries", { json: entry }),

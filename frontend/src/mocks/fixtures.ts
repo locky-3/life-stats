@@ -472,8 +472,9 @@ function fieldValue(m: DayMetrics | undefined, metric: string, field: Field): nu
   return a ? a[field] : null;
 }
 
-function inputScore(def: InputDef, raw: number | null): number | null {
-  if (raw === null) return def.skip ? null : 0;
+/** Score 0..1, or null when the input is skipped (missing + `skip`, or any missing input on the current day: decision 0005). */
+function inputScore(def: InputDef, raw: number | null, isToday = false): number | null {
+  if (raw === null) return def.skip || isToday ? null : 0;
   if (def.lower) return raw <= def.target ? 1 : def.target / raw;
   return Math.min(raw / def.target, 1);
 }
@@ -492,13 +493,13 @@ interface DayRecord {
   quests: Quest[];
 }
 
-function dailyScore(stat: StatDef, m: DayMetrics): number | null {
+function dailyScore(stat: StatDef, m: DayMetrics, isToday: boolean): number | null {
   let total = 0;
   let weights = 0;
   let any = false;
   for (const input of stat.inputs) {
     const raw = fieldValue(m, input.metric, input.field);
-    const s = inputScore(input, raw);
+    const s = inputScore(input, raw, isToday);
     if (s === null) continue;
     if (raw !== null) any = true;
     total += s * input.weight;
@@ -602,7 +603,7 @@ export function buildWorld(today: string): MockWorld {
     const base: Record<string, number> = {};
     const value: Record<string, number> = {};
     for (const stat of STAT_DEFS) {
-      scores[stat.id] = dailyScore(stat, metrics);
+      scores[stat.id] = dailyScore(stat, metrics, i === 0);
       const window: number[] = [];
       for (let w = 0; w < stat.window; w++) {
         const rec = w === 0 ? null : days[days.length - w];
@@ -662,7 +663,8 @@ function streaksFor(world: MockWorld, day: string): Streak[] {
     }
     const activeToday = holds(world.days[idx]);
     let current = 0;
-    for (let i = activeToday ? idx : idx - 1; i >= 0 && holds(world.days[i]); i--) current++;
+    // §7.1.4: `current` runs up to and including yesterday; today only sets `active_today`.
+    for (let i = idx - 1; i >= 0 && holds(world.days[i]); i--) current++;
     return { id: def.id, name: def.name, current, best, active_today: activeToday };
   });
 }
@@ -726,14 +728,24 @@ export function breakdownView(world: MockWorld, statId: string, day?: string | n
   const def = STAT_DEFS.find((s) => s.id === statId);
   const rec = recordFor(world, day);
   if (!def || !rec) return null;
-  const totalWeight = def.inputs.reduce((a, i) => a + i.weight, 0);
-  const inputs: StatInput[] = def.inputs.map((input) => {
+  const isToday = rec.day === world.today;
+  const scored = def.inputs.map((input) => {
     const raw = fieldValue(rec.metrics, input.metric, input.field);
-    const score = inputScore(input, raw);
-    const weight = round2(input.weight / totalWeight);
+    return { input, raw, score: inputScore(input, raw, isToday) };
+  });
+  // Skipped inputs drop out and the remaining weights are renormalised (§7.1.2).
+  const activeWeight = scored.reduce((a, s) => a + (s.score === null ? 0 : s.input.weight), 0);
+  const inputs: StatInput[] = scored.map(({ input, raw, score }) => {
+    const weight = score === null || activeWeight === 0 ? 0 : round2(input.weight / activeWeight);
     let note: string | null = null;
-    if (raw === null) note = input.skip ? "No data today, input skipped" : "No data today, counts as 0";
-    else if (input.lower) note = "Lower is better";
+    if (raw === null) {
+      note =
+        score === null
+          ? isToday
+            ? "No data yet today, skipped"
+            : "No data, input skipped"
+          : "No data, counts as 0";
+    } else if (input.lower) note = "Lower is better";
     return {
       metric: input.metric,
       field: input.field,
@@ -756,7 +768,7 @@ export function breakdownView(world: MockWorld, statId: string, day?: string | n
     const name = humanizeKind(input.metric);
     if (input.raw_value === null) {
       explanation.push(
-        `${name}: no data today${input.note?.includes("skipped") ? " (skipped)" : " → 0% of this input"}`,
+        `${name}: no data${input.note?.includes("skipped") ? ", skipped" : " → 0% of this input"}`,
       );
     } else {
       explanation.push(

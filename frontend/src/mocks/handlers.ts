@@ -7,6 +7,7 @@ import type {
   ConnectorInfo,
   ErrorResponse,
   EventOut,
+  EventsPage,
   Health,
   ManualEntryIn,
   PushAccepted,
@@ -188,11 +189,19 @@ export function createHandlers(state: MockState) {
       const source = params.get("source");
       const kind = params.get("kind");
       const limit = Math.min(500, Number(params.get("limit") || 100));
-      const items = state.manualEvents
+      // Opaque cursor (decision 0003); the mock simply encodes an offset.
+      const offset = Number(params.get("cursor")?.replace(/^o:/, "") || 0) || 0;
+      const all = state.manualEvents
         .filter((e) => (!source || e.source === source) && (!kind || e.kind === kind))
-        .sort((a, b) => b.ts.localeCompare(a.ts))
-        .slice(0, limit);
-      return HttpResponse.json({ items, next_before: null });
+        .sort((a, b) => b.ts.localeCompare(a.ts));
+      const items = all.slice(offset, offset + limit);
+      const more = offset + limit < all.length;
+      const body: EventsPage = {
+        items,
+        next_before: items.at(-1)?.ts ?? null,
+        next_cursor: more ? `o:${offset + limit}` : null,
+      };
+      return HttpResponse.json(body);
     }),
 
     http.delete(`${base}/events/:source/:id`, async ({ params }) => {
