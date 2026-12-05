@@ -142,7 +142,7 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 | GET `/quests` | `?day=` | `list[Quest]` | |
 | GET `/achievements` | – | `list[Achievement]` | |
 | GET `/buffs` | `?day=` | `list[Buff]` | |
-| GET `/events` | `?source=&kind=&before=&limit=` (≤500, default 100) | `EventsPage` | newest first |
+| GET `/events` | `?source=&kind=&before=&cursor=&limit=` (≤500, default 100) | `EventsPage` | newest first, ordered by `(ts, source, source_event_id)` desc; page with `cursor=next_cursor` (opaque, lossless); `before` = exclusive ts filter |
 | DELETE `/events/{source}/{source_event_id}` | – | 204 | only `source == "manual"`, else 403 |
 | POST `/manual-entries` | `ManualEntryIn` | `EventOut` (201) | 422 on bad kind/unit |
 | GET `/connectors` | – | `list[ConnectorInfo]` | never returns secret values |
@@ -166,8 +166,10 @@ are the exception: they are token-protected because users expose them to their p
 * Scheduler: every enabled PULL connector at its `default_interval_minutes` (overridable through
   `STATQUEST_<ID>_INTERVAL_MINUTES`), STREAM connectors as long-running tasks with restart-on-crash,
   recompute every 15 min and just after local midnight, plus a startup sync and recompute.
-* Enablement: `manual` is always enabled. **Demo mode** (`STATQUEST_DEMO=auto|true|false`, default `auto`
-  = on when no non-mock connector is configured) enables `mock`. Otherwise a connector is enabled when it is
+* Enablement: `manual` is always enabled. **Demo mode** (`STATQUEST_DEMO=auto|true|false`, default `auto`)
+  enables `mock`. In `auto`, demo is on unless a *real source* is configured. A real source is any configured
+  PULL/STREAM connector other than `mock`, or a PUSH connector (other than `manual`) that has resolved settings,
+  is named in `STATQUEST_CONNECTORS`, or is `webhook` with `STATQUEST_WEBHOOK_TOKEN` set (decision 0003). Otherwise a connector is enabled when it is
   configured and (when `STATQUEST_CONNECTORS` is set) listed in that comma-separated allowlist.
 
 ## 5. Settings (env vars, all read by `statquest.core.settings`)

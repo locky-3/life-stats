@@ -93,6 +93,8 @@ export interface EventOut {
 export interface EventsPage {
   items: EventOut[];
   next_before: ISODateTime | null;
+  /** Opaque lossless cursor; pass as `cursor` for the next (older) page. null = no more pages. */
+  next_cursor: string | null;
 }
 
 export interface ManualEntryIn {

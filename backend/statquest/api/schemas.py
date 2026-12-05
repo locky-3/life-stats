@@ -106,7 +106,10 @@ class EventOut(BaseModel):
 
 class EventsPage(BaseModel):
     items: list[EventOut]
-    next_before: datetime | None  # pass as `before` to fetch the next (older) page
+    next_before: datetime | None  # timestamp of the last item (informational / coarse filtering)
+    # Opaque lossless cursor (encodes ts, source, source_event_id of the last item). Pass it as `cursor`
+    # to fetch the next (older) page. None = no more pages. (decision 0003)
+    next_cursor: str | None = None
 
 
 class ManualEntryIn(BaseModel):
