@@ -36,7 +36,14 @@ def _occasional_day(ordinal: int, pattern: str, chance: float) -> bool:
     return rng.random() < chance or (previous.random() < chance and rng.random() < 0.4)
 
 
-def _day_events(day: date, zone: ZoneInfo, today: date, fitness_peak: date) -> list[Event]:
+def _day_events(
+    day: date,
+    zone: ZoneInfo,
+    fitness_peak: date,
+    *,
+    short_sleep_until: datetime | None,
+    ensure_workout: bool,
+) -> list[Event]:
     ordinal = day.toordinal()
     # Local, seeded randomness keeps the same readings across pulls.
     rng = Random(ordinal)  # noqa: S311
@@ -85,11 +92,11 @@ def _day_events(day: date, zone: ZoneInfo, today: date, fitness_peak: date) -> l
     ).astimezone(UTC)
     midnight = _midnight(day, zone)
     wake = bedtime + timedelta(minutes=minutes)
-    if day == today:
-        # Show today's short sleep from midnight. The next day's pull restores
-        # the historical session under the same ID.
+    if short_sleep_until is not None:
+        # Use elapsed time after local midnight so the short night still
+        # starts yesterday across daylight-saving changes.
         minutes = short_minutes
-        wake = midnight
+        wake = min(midnight + timedelta(hours=4), short_sleep_until)
         bedtime = wake - timedelta(minutes=minutes)
     add("sleep", bedtime, minutes, end=wake, identifier=f"{day}:sleep")
     add("resting_hr", at(8), round(65 - 9 * fitness + 5 * short_night + 8 * sick + rng.gauss(0, 2)))
@@ -119,10 +126,10 @@ def _day_events(day: date, zone: ZoneInfo, today: date, fitness_peak: date) -> l
             add("steps", stamp, count)
 
     workout_min = 52 if great_day else round(28 + 20 * fitness + rng.randint(-4, 4))
-    yesterday = day == today - timedelta(days=1)
-    if yesterday or great_day or (weekday in {1, 3, 5} and not sick and not short_night):
-        if yesterday:
+    if ensure_workout or great_day or (weekday in {1, 3, 5} and not sick and not short_night):
+        if ensure_workout:
             workout_min = max(30, workout_min)
+        # The start time and ID are shared by the first-sync and seeded workout.
         start = at(16 if weekend else 18, 30)
         add(
             "workout",
@@ -180,7 +187,9 @@ class MockConnector(Connector):
     async def pull(self, since: datetime | None, state: dict[str, Any]) -> PullResult:
         now = datetime.now(UTC)
         today = now.astimezone(self._zone).date()
+        yesterday = today - timedelta(days=1)
         earliest = today - timedelta(days=89)
+        first_sync = since is None
         start = earliest
         if since is not None:
             start = max(earliest, min(today, since.astimezone(self._zone).date()))
@@ -191,12 +200,19 @@ class MockConnector(Connector):
             with contextlib.suppress(ValueError):
                 fitness_peak = min(date.fromisoformat(stored_peak), today)
         cutoff = now - timedelta(days=90)
-        events = [
-            event
-            for offset in range((today - start).days + 1)
-            for event in _day_events(start + timedelta(days=offset), self._zone, today, fitness_peak)
-            if cutoff <= event.ts and (event.end_ts or event.ts) <= now
-        ]
+        events: list[Event] = []
+        for offset in range((today - start).days + 1):
+            day = start + timedelta(days=offset)
+            generated = _day_events(
+                day,
+                self._zone,
+                fitness_peak,
+                short_sleep_until=now if first_sync and day == today else None,
+                ensure_workout=first_sync and day == yesterday,
+            )
+            events.extend(
+                event for event in generated if cutoff <= event.ts and (event.end_ts or event.ts) <= now
+            )
         return PullResult(events, {"fitness_peak": fitness_peak.isoformat()})
 
 

@@ -21,9 +21,10 @@ submitted. Each event includes the repository name. PR events also include their
 
 Statquest looks back up to 90 days on the first pull, then polls hourly. To change the interval,
 set `STATQUEST_GITHUB_INTERVAL_MINUTES`. Later pulls start 30 days before the last successful
-cursor for commits and one day before it for pull requests, with a 90-day cap. GitHub searches
-commits on default branches. A commit can appear after it is merged, and Statquest records it
-under its committer date. Stable IDs prevent overlapping pulls from counting activity twice.
+cursor for commits and one day before it for pull requests, with a 90-day cap. Each hourly pull
+replays the 30-day commit-search window, so replayed search pages count against the API quota.
+GitHub searches commits on default branches. A commit can appear after it is merged, and Statquest
+records it under its committer date. Stable IDs prevent overlapping pulls from counting activity twice.
 Large backfills can span several syncs. Statquest saves completed searches and resumes pending
 date windows on the next sync to stay within GitHub's search request quota.
 

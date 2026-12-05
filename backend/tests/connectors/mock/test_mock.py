@@ -50,7 +50,8 @@ async def test_incremental_is_today_so_far_in_configured_timezone() -> None:
     matching = [
         event
         for event in first.events
-        if (event.end_ts or event.ts).astimezone(ZoneInfo("Europe/Warsaw")).date() == date(2026, 3, 30)
+        if event.kind != "sleep"
+        and event.ts.astimezone(ZoneInfo("Europe/Warsaw")).date() == date(2026, 3, 30)
     ]
     assert incremental.events == matching
     assert {event.kind for event in incremental.events} == {
@@ -58,7 +59,6 @@ async def test_incremental_is_today_so_far_in_configured_timezone() -> None:
         "temperature",
         "humidity",
         "steps",
-        "sleep",
     }
     with time_machine.travel("2026-03-30T08:30:00Z", tick=False):
         later = await connector.pull(now, incremental.state)
@@ -66,28 +66,36 @@ async def test_incremental_is_today_so_far_in_configured_timezone() -> None:
     assert {event.source_event_id: event for event in later.events}.items() >= {
         event.source_event_id: event for event in incremental.events
     }.items()
+    assert any(event.kind == "sleep" for event in later.events)
 
 
-@pytest.mark.parametrize("day", [19, 20, 25, 26])
-async def test_todays_sleep_and_yesterdays_workout_are_guaranteed_at_midnight(day: int) -> None:
+@pytest.mark.parametrize(("day", "hour"), [(19, 0), (20, 2), (25, 12), (26, 12)])
+async def test_first_pull_guarantees_a_short_night_and_yesterdays_workout(day: int, hour: int) -> None:
     zone = ZoneInfo("Europe/Warsaw")
-    midnight = datetime(2026, 10, day, 0, tzinfo=zone)
-    with time_machine.travel(midnight, tick=False):
+    now = datetime(2026, 10, day, hour, tzinfo=zone)
+    yesterday = now.date() - timedelta(days=1)
+    with time_machine.travel(now, tick=False):
         connector = CONNECTOR(ConnectorSettings({}, timezone=zone.key))
-        since = midnight - timedelta(days=1)
-        first = await connector.pull(since, {})
-    with time_machine.travel(midnight + timedelta(hours=20), tick=False):
-        later = await connector.pull(since, first.state)
-    [sleep] = [event for event in first.events if event.kind == "sleep" and event.end_ts == midnight]
-    assert sleep.value < 360
-    assert sleep.ts.astimezone(zone).date() == since.date()
-    assert any(
-        event.kind == "workout" and event.ts.astimezone(zone).date() == since.date() and event.value >= 30
+        first = await connector.pull(None, {})
+    [sleep] = [
+        event
         for event in first.events
-    )
-    assert {event.source_event_id: event for event in later.events}.items() >= {
-        event.source_event_id: event for event in first.events
-    }.items()
+        if event.kind == "sleep" and event.end_ts and event.end_ts.astimezone(zone).date() == now.date()
+    ]
+    assert sleep.end_ts is not None
+    assert sleep.end_ts <= now
+    if hour < 4:
+        assert sleep.end_ts == now
+    else:
+        assert 3 <= sleep.end_ts.astimezone(zone).hour <= 6
+    assert (sleep.end_ts - sleep.ts).total_seconds() / 60 == sleep.value < 360
+    assert sleep.ts.astimezone(zone).date() == yesterday
+    [workout] = [
+        event
+        for event in first.events
+        if event.kind == "workout" and event.ts.astimezone(zone).date() == yesterday
+    ]
+    assert workout.value >= 30
 
 
 @time_machine.travel("2026-10-26T14:00:00Z", tick=False)
@@ -101,15 +109,26 @@ async def test_incremental_backfills_every_missed_local_day_within_the_limit() -
         today - timedelta(days=offset) for offset in range(5)
     }
     bounded = await connector.pull(now - timedelta(days=100), {})
-    assert bounded == await connector.pull(None, {})
+    fresh = await connector.pull(None, {})
+    assert bounded.state == fresh.state
+    bounded_events = {event.source_event_id: event for event in bounded.events}
+    fresh_events = {event.source_event_id: event for event in fresh.events}
+    yesterday = today - timedelta(days=1)
+    for event_id in bounded_events.keys() | fresh_events.keys():
+        if bounded_events.get(event_id) != fresh_events.get(event_id):
+            event = fresh_events[event_id]
+            assert (event.kind, (event.end_ts or event.ts).astimezone(zone).date()) in {
+                ("sleep", today),
+                ("workout", yesterday),
+            }
 
 
 @time_machine.travel("2026-10-26T00:00:00Z", tick=False)
 async def test_midnight_sleep_rolls_into_history_under_the_same_id() -> None:
     now = datetime.now(UTC)
     connector = CONNECTOR(ConnectorSettings({}))
-    first = await connector.pull(now, {})
-    [sleep] = [event for event in first.events if event.kind == "sleep"]
+    first = await connector.pull(None, {})
+    [sleep] = [event for event in first.events if event.kind == "sleep" and event.end_ts == now]
     with time_machine.travel(now + timedelta(days=1), tick=False):
         later = await connector.pull(now, first.state)
     [historical] = [event for event in later.events if event.source_event_id == sleep.source_event_id]
@@ -117,6 +136,78 @@ async def test_midnight_sleep_rolls_into_history_under_the_same_id() -> None:
     assert historical.end_ts.date() == now.date()
     assert historical.end_ts.hour >= 4
     assert historical != sleep
+
+
+@time_machine.travel("2026-10-26T14:00:00Z", tick=False)
+async def test_workout_guarantee_does_not_change_subsequent_replays() -> None:
+    now = datetime.now(UTC)
+    yesterday = now - timedelta(days=1)
+    connector = CONNECTOR(ConnectorSettings({}))
+    first = await connector.pull(None, {})
+    [workout] = [
+        event for event in first.events if event.kind == "workout" and event.ts.date() == yesterday.date()
+    ]
+    replay = await connector.pull(yesterday, first.state)
+    assert not any(event.kind == "workout" and event.ts.date() == yesterday.date() for event in replay.events)
+    # A rest day in the seed can keep the one workout from installation in an upsert-only store.
+    upserted = {(event.source, event.source_event_id): event for event in [*first.events, *replay.events]}
+    assert [
+        event
+        for event in upserted.values()
+        if event.kind == "workout" and event.ts.date() == yesterday.date()
+    ] == [workout]
+
+
+@time_machine.travel("2026-11-01T14:00:00Z", tick=False)
+async def test_guaranteed_workout_uses_the_seeded_workout_id() -> None:
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    connector = CONNECTOR(ConnectorSettings({}))
+    first = await connector.pull(None, {})
+    replay = await connector.pull(yesterday, first.state)
+    [original] = [
+        event for event in first.events if event.kind == "workout" and event.ts.date() == yesterday.date()
+    ]
+    [seeded] = [
+        event for event in replay.events if event.kind == "workout" and event.ts.date() == yesterday.date()
+    ]
+    assert original.source_event_id == seeded.source_event_id
+
+
+async def test_thirty_days_of_hourly_upserts_follow_seeded_workout_and_sleep_patterns() -> None:
+    start = datetime(2026, 10, 26, tzinfo=UTC)
+    end = start + timedelta(days=30)
+    connector = CONNECTOR(ConnectorSettings({}))
+    with time_machine.travel(start, tick=False) as clock:
+        since = start
+        result = await connector.pull(None, {})
+        stored = {(event.source, event.source_event_id): event for event in result.events}
+        for hour in range(1, 30 * 24 + 1):
+            now = start + timedelta(hours=hour)
+            clock.move_to(now)
+            result = await connector.pull(since, result.state)
+            stored.update(((event.source, event.source_event_id), event) for event in result.events)
+            since = now
+        fresh = await connector.pull(None, {})
+
+    live_workouts = {
+        event.ts.date() for event in stored.values() if event.kind == "workout" and start <= event.ts < end
+    }
+    fresh_workouts = {
+        event.ts.date() for event in fresh.events if event.kind == "workout" and start <= event.ts < end
+    }
+    # A fresh pull may add its one guaranteed workout on the final day of this window.
+    assert live_workouts <= fresh_workouts
+    assert len(fresh_workouts) - len(live_workouts) <= 1
+
+    def completed_nights(events: list[Event]) -> dict[str, Event]:
+        return {
+            event.source_event_id: event
+            for event in events
+            if event.kind == "sleep" and event.end_ts and start <= event.end_ts < end
+        }
+
+    assert len(completed_nights(list(stored.values()))) == 30
+    assert completed_nights(list(stored.values())) == completed_nights(fresh.events)
 
 
 @time_machine.travel("2026-10-26T14:00:00Z", tick=False)
