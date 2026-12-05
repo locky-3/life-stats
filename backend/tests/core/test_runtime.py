@@ -332,3 +332,36 @@ async def test_scheduler_configures_jobs_and_starts_pull(ingestion):
     finally:
         await scheduler.close()
     assert storage.sync_runs(ingestion.db, "test_pull", 1)[0].trigger == "startup"
+
+
+# --- Added by review ws-core-by-claude -------------------------------------------------------
+
+
+def test_duplicate_ids_in_one_batch_keep_the_last_event(db):
+    # Regression guard for a future bulk upsert: one batch may repeat a source_event_id.
+    run_id = storage.begin_run(db, "test_pull", "push")
+    storage.finish_run(
+        db, run_id, "test_pull", events=[metric("test_pull", value=1), metric("test_pull", value=2)]
+    )
+    page = storage.events_page(db, "test_pull", None, None, 10)
+    assert [item.value for item in page.items] == [2]
+    assert storage.connector_state(db, "test_pull").events_total == 1
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "review ws-core-by-claude #1: finish_run upserts row by row with executemany (about 1k rows/s) "
+        "while it holds db.lock. The real mock backfill of 16k events takes about 20 s."
+    ),
+)
+def test_batch_upsert_is_bulk_not_row_by_row(db):
+    import time
+
+    events = [metric("test_pull", source_event_id=f"bulk-{index}") for index in range(3000)]
+    run_id = storage.begin_run(db, "test_pull", "push")
+    started = time.perf_counter()
+    storage.finish_run(db, run_id, "test_pull", events=events)
+    elapsed = time.perf_counter() - started
+    assert storage.connector_state(db, "test_pull").events_total == 3000
+    assert elapsed < 1.0

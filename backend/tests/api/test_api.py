@@ -449,3 +449,32 @@ def test_spa_assets_fallback_and_traversal(settings, tmp_path):
             response = client.get(path)
             assert response.status_code == 404
             assert secret.read_text() not in response.text
+
+
+# --- Added by review ws-core-by-claude -------------------------------------------------------
+
+
+def test_same_origin_import_still_works(client):
+    response = client.post(
+        API + "/connectors/webhook/import",
+        files={"file": ("export.xml", b"xml")},
+        headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+    )
+    assert response.json() == {"accepted": 1}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "review ws-core-by-claude #2: a multipart form POST is a CORS simple request, so any website "
+        "can inject an import into a local instance."
+    ),
+)
+def test_cross_site_import_is_rejected(client):
+    response = client.post(
+        API + "/connectors/webhook/import",
+        files={"file": ("export.xml", b"xml")},
+        headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert response.status_code == 403
+    assert client.get(API + "/events").json()["items"] == []
