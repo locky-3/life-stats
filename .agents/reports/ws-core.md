@@ -63,3 +63,42 @@ The CLI smoke test booted with the unimplemented engine and no connector package
 `GET /api/v1/health` returned HTTP 200 with `status: ok`.
 A separate ASGI smoke test streamed a 1 GiB multipart file into a fake connector, verified its exact
 size on disk, returned HTTP 200, and verified the temporary file was removed.
+
+## Fix round 1
+
+- Storage stages events in 1,000-row chunks, keeps the final input per event identity, and
+  performs one set-based upsert in the same transaction as the sync run and connector state.
+  A local 20,000-event benchmark took 0.108 s for the insert and 0.095 s for the update.
+- The API blocks cross-site POST, PUT, and DELETE requests using the browser's fetch-site and
+  origin headers. Requests without those headers remain supported. Push retains bearer
+  authentication and is exempt from the origin check.
+- Decision 0003 adds lossless event pagination through timestamp ties using `next_cursor`.
+  `before` remains an exclusive timestamp filter and `next_before` is still returned.
+  Demo auto-mode follows the real-source definition in §4, including passive PUSH connectors.
+- Startup and post-ingestion recomputes use the debouncer's worker thread. The manual
+  recompute uses FastAPI's worker pool. A test exercises all three paths with a game service
+  that opens an independent DuckDB connection with a different configuration, as dbt can.
+- Startup removes leftover import files, upload names are reduced to basenames of at most
+  255 characters, and invalid stream batches are recorded without reconnecting the stream.
+  The debouncer logs exception types while keeping exception messages private.
+
+No dependencies or proposals were added in this round. The CLI smoke test returned HTTP 200
+for health, an empty connector list, and HTTP 503 for the character endpoint with the engine stub.
+
+```text
+uv sync --locked                Resolved and checked 96 packages
+uv run ruff check .             E501 in statquest/api/schemas.py:215 (112 > 110)
+uv run ruff format --check .    1 file would be reformatted, 25 files already formatted
+Ruff lint and format on ws-core paths
+                                All checks passed! 13 files already formatted
+uv run mypy                     Success: no issues found in 21 source files
+uv run pytest                   86 passed, 2 warnings in 3.73s
+gitleaks detect --no-banner --redact
+                                no leaks found
+git diff --check main...HEAD    exit 0
+```
+
+Decision 0006 on `main` introduced the sole repo-wide lint and format failure in the
+shared API schema. The branch includes that commit and keeps the contract files identical
+to `main`. Both review xfails now run as passing tests. The two pytest warnings are the
+same dependency deprecations noted above.
