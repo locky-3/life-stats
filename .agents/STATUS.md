@@ -1,19 +1,20 @@
 # Status board
 
-_Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)_
+_Last updated: 2026-12-05 19:37 Europe/Warsaw._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
-| ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | Follow-up queued: demo cleanup (decision 0012) |
-| ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @6b0009b | 2 · fix round 2b | Fix r2 done (486 tests). Decision 0011 amended (floor epsilon) → small addendum by Claude, then Codex final re-review |
-| ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Follow-up 9d1fbcf: fix r1 done, orchestrator APPROVE (r2), Claude re-review running |
-| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @a858804 | 2 · re-review r3 (final) | Fix r2 done (172 tests). Orchestrator APPROVE. Codex final re-review running |
-| ws-connectors-b | Codex / gpt-6.2-sol (high) | main @2a94d89 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 221 tests, gitleaks green |
-| ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @d5b4bd8 | 2 · review | Built ✅ (trial: 449 backend + 152 frontend tests, docker build, e2e 11/11). Codex review running |
+| ws-core | Codex | main | 3 · merged | Demo cleanup follow-up `d5012ed` built. Opus review could not start due to its usage limit. |
+| ws-engine | Claude Opus / Codex review | feat/ws-engine @0b92862 | 2 · approved | XP-floor amendment completed. Codex final review `4d8d995` APPROVE. Preparing local integration. |
+| ws-connectors-a | Codex / Claude review | main @07333d3 | 3 · merged | Mock follow-up (decision 0009) merged with Claude and orchestrator approval. |
+| ws-frontend | Claude Opus; Codex takeover | feat/ws-frontend @e945790 | 2 · recheck | Added rejection and regression tests for out-of-range manual timestamps in the mock. Independent recheck requested. |
+| ws-connectors-b | Codex / Claude review | main @2a94d89 | 3 · merged | Claude and orchestrator approved. |
+| ws-devops-docs | Claude Opus; Codex takeover | feat/ws-devops-docs @44a89c0 | 2 · review round 2 | Addressed six required review findings and requested an independent re-review. |
 
-Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
+Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- Codex took over outstanding Opus fixes after the rate limit. A disposable candidate combines engine, frontend, DevOps and demo cleanup for full local testing while reviews proceed. No push.
 - ws-engine fix r2 done (6b0009b, 486 tests). Exact floor gave 0.7+0.1 per 0.1 → 7; decision 0011 amended to floor(q + 1e-9) (9f2a413) → fix r2b (Claude).
 - ws-frontend fix r2 done (a858804) → orchestrator APPROVE, Codex re-review r3 (final) launched.
 - connectors-a follow-up: Claude REQUEST_CHANGES (install-day short night overwritten by 2nd pull) → Codex fix r1 (9d1fbcf) → orchestrator r2 APPROVE, Claude re-review r2 running.
