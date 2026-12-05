@@ -21,3 +21,27 @@ Reviewed `feat/macos-app-followup` at `55f4c00` against `acb2220`, decision 0014
 - Mutations in a temporary source copy all exited 1. Extending the transport timer to 3,600 s gave 62 passes and 2 failures in the real transport and Store deadline checks. Giving every history read a fixed 15 s gave 61 passes and 3 failures in the real Store check and both injected-clock deadline checks. Making either sleep endpoint inclusive gave 63 passes and 1 failure in the strict noon check for each mutation.
 
 VERDICT: REQUEST_CHANGES
+
+## Round 2
+
+Reviewed fix commit `88ecf79` on `feat/macos-app-followup`. Both round-1 blockers are resolved.
+
+### Production transport probes
+
+- **Button release during the reload.** Replayed the round-1 loopback fixture with a 14 s POST, a terminal `ok` on the second history read late in the polling budget, and a health response trickling every 250 ms. As in round 1, the injected polling clock skipped 176 s of the wait. The Store released Sync now with the finished note at 193.39 s of simulated elapsed time from the press (17.39 s wall time), with the reload still active. The reload settled at 208.39 s simulated and published once. The server counted two history reads and one health request. [Store](../../macos/Sources/StatquestKit/Store.swift#L157).
+- **Total request deadline.** Two loopback replies scheduled their final byte for 15.12 s after the server received the request. With the production 15 s timeout, both calls threw `URLError(.timedOut)`, at 15.009 s and 15.016 s of measured elapsed time. The absolute deadline and the elapsed-time check cover both orders in which the timer and the operation can complete. The checked-in test also covers a late result with the timer deliberately held. [Transport](../../macos/Sources/StatquestKit/Client.swift#L31), [check](../../macos/Sources/StatquestKitChecks/main.swift#L1297).
+- **Polling deadline.** The separate trickling terminal-history replay returned `syncPending` at 15.006 s and 15.014 s with a 15 s poll budget. To exercise the polling guard independently of the transport timer, a second fixture let the production transport return an HTTP 200 terminal `ok` in 0.356 s, then advanced the injected polling clock before decoding. The Store released at 15.366 s of polling time with an unconfirmed note, one history read and zero reloads. The checked-in checks also reject a late terminal `error`. [Client](../../macos/Sources/StatquestKit/Client.swift#L199), [checks](../../macos/Sources/StatquestKitChecks/main.swift#L1254).
+
+### Regressions and documentation
+
+- A separate production-transport probe started a second Spotify sync during the first sync's post-sync reload. The first reload completed and published once while the second sync retained its busy state and empty note. The second sync then confirmed and published one additional reload. The server counted two POSTs, two history reads and two health reads. [Slot release](../../macos/Sources/StatquestKit/Store.swift#L162).
+- The generation checks passed for a server switch during the post-sync reload, including the case where the old request returns despite cancellation. A separate checked-in case verified that the new server's snapshot published once. [Store reload](../../macos/Sources/StatquestKit/Store.swift#L96), [switch checks](../../macos/Sources/StatquestKitChecks/main.swift#L524), [late response check](../../macos/Sources/StatquestKitChecks/main.swift#L1236).
+- **Follow-up, documentation precision.** The install guide correctly describes release before the reload and the behavior after an unconfirmed result. It can say that the three-minute budget starts when the app receives and decodes the HTTP 202 response, and that it pauses up to 2 s between reads. Server-side acceptance precedes the app's receipt of the response, and request time also contributes to the interval between reads. [Guide](../../docs/macos/install.md#L56), [client](../../macos/Sources/StatquestKit/Client.swift#L181).
+
+### Gate
+
+- With Apple Swift 6.4.2 and `/Library/Developer/CommandLineTools`, `swift build -c release`, `swift run StatquestKitChecks` (69 passed, 0 failed), `./build-app.sh` and `codesign --verify --strict dist/Statquest.app` all exited 0. Plist lint passed. The compiler reported the existing missing CLT linker search paths.
+- `gitleaks detect --no-banner` at the repository root reported no leaks.
+- The timing probes observed the Store state that drives the button. Native window interaction and live accounts were outside the review.
+
+VERDICT: APPROVE
