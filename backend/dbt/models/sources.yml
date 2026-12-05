@@ -1,0 +1,9 @@
+version: 2
+
+sources:
+  - name: statquest
+    schema: main
+    description: Raw tables written by core (backend/statquest/schema.sql).
+    tables:
+      - name: raw_events
+        description: Normalized events from every connector. PK (source, source_event_id).
