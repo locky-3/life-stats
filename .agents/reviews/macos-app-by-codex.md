@@ -58,3 +58,25 @@ Reviewed `feat/macos-app` at `0e268db` against the round-one review at `7f16c84`
 - `gitleaks detect --no-banner` at the repository root reported no leaks. The real backend used throwaway loopback data directories and each process was stopped by its own PID. Native window clicks, live GitHub and Spotify accounts, Docker, and on-device Shortcuts were outside this verification.
 
 VERDICT: REQUEST_CHANGES
+
+## Round 3
+
+Reviewed `feat/macos-app` at `8895452`, scoped to the changes since `9b8637a`.
+
+### Blocking
+
+1. **The final history request can keep Sync now busy past 3 min 15 s.** The poll loop accounts for time between requests, but it awaits each history response in full. URLSession's 15-second request timeout resets when more data arrives. A slow response can therefore outlive the 15-second allowance assumed by the client and install guide. In an independent loopback test with the production transport and a 250 ms poll deadline, a response that delivered data every seven seconds kept the button busy at 16 seconds and released it with the unconfirmed result at 21.04 seconds. In a second test with the production 180-second budget, I advanced the injected clock by 178 seconds between two reads. The final read took 21 real seconds and Sync now remained busy at 196.4 simulated seconds, then released at 199.1 simulated seconds. Enforce an elapsed bound on the in-flight history read and cover a slow response with the real transport. [Client request and polling code](../../macos/Sources/StatquestKit/Client.swift#L139), [install guide](../../docs/macos/install.md#L59), [Apple URLSession timeout documentation](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/timeoutintervalforrequest?changes=_3).
+
+### Follow-up
+
+- Align the sleep model's comment and the nap checks with the guide's strict filters. The guide correctly says a sample ending exactly at noon is skipped. The new model comment says every sample end belongs to one window, and the nap checks use a half-open filter. The tested naps are away from noon and pass with the guide's strict filters. Confirm that Shortcuts parses the offset-free date text as local noon on an iPhone. [Sleep model](../../macos/Sources/StatquestKit/Days.swift#L136), [nap checks](../../macos/Sources/StatquestKitChecks/main.swift#L730), [Shortcuts guide](../../docs/macos/apple-health-shortcuts.md#L112).
+
+### Verification
+
+- **Warsaw sleep windows.** The guide derives both boundaries from local calendar dates at 12:00. An independent probe of `SleepWindow` matched the guide's offsets and shared boundary on both transitions. March 29 spans 23 hours and the 12:30 nap belongs to March 30. October 25 spans 25 hours and the 11:30 nap belongs to October 25. The checked-in year sweep passed in all five zones.
+- **Queued sync and server generation.** The sync captures the client and generation in the initiating main-actor turn, then checks generation and cancellation before the POST. In the independent cancellation-ignoring probe, `sync(.github)` followed by `setServer(B)` in the same turn produced one cancelled POST to B at `9b8637a` and zero requests at `8895452`. An intentional B sync produced exactly one B POST at each revision.
+- **Mutation sensitivity.** Removing all six generation comparisons from `Store` in a scratch copy while retaining cancellation checks produced **56 passed, 1 failed**, exit 1. The failed check observed A's late unwind clear B's active sync.
+- **Elapsed polling.** The injected-clock checks passed. The 180-second budget includes history reads and clips the last pause. With simulated 15-second history reads returning 503, the store stopped after 11 reads at 185 simulated seconds, released Sync now with an unconfirmed result and made no reload. The blocking issue concerns a history request that stays active beyond 15 seconds.
+- **Command Line Tools gate.** Apple Swift 6.4.2 with `/Library/Developer/CommandLineTools`. `swift build -c release`, `swift run StatquestKitChecks` (**57 passed, 0 failed**), `./build-app.sh`, `codesign --verify --strict dist/Statquest.app` and plist lint all passed. The builds emitted the existing missing CLT linker search-path warnings. `gitleaks detect --no-banner` at the root reported no leaks. The loopback fixtures were stopped by their own PIDs. iPhone Shortcuts, live connector accounts, native window interaction and Docker were outside this round's verification.
+
+VERDICT: REQUEST_CHANGES
