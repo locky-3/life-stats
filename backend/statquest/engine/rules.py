@@ -25,6 +25,7 @@ from pydantic import (
     Field,
     Tag,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from pydantic_core import ErrorDetails
@@ -34,6 +35,8 @@ from statquest.contracts import RulesValidationError, is_valid_kind
 MAX_RULES_BYTES = 200_000
 MAX_DEPTH = 24
 MAX_NODES = 50_000
+MIN_XP_PER = 1e-6
+"""Smallest allowed `xp[].per` (keeps `value / per` meaningful)."""
 
 AggField = Literal["sum", "avg", "min", "max", "count"]
 Op = Literal["<", "<=", ">", ">=", "==", "!="]
@@ -61,7 +64,8 @@ Icon = Annotated[str, Field(max_length=16)]
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    # strict: no silent coercion ("10000" -> 10000.0, true -> 1); ints are still accepted as floats.
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 # --- conditions --------------------------------------------------------------
@@ -85,7 +89,7 @@ class AnyOf(_Model):
 
 
 class NotOf(_Model):
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, populate_by_name=True)
     not_: Condition = Field(alias="not")
 
 
@@ -177,7 +181,7 @@ class XpRule(_Model):
     id: Ident
     metric: MetricKindStr
     field: AggField = "sum"
-    per: Finite = Field(gt=0)
+    per: Finite = Field(ge=MIN_XP_PER, le=1e12)
     xp: int = Field(ge=1, le=1_000_000)
     stat: StatIdStr | None = None
     daily_cap: int | None = Field(default=None, ge=1, le=10_000_000)
@@ -272,6 +276,15 @@ class AchievementRule(_Model):
 
 class Rules(_Model):
     version: Literal[1]
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _version_not_bool(cls, v: Any) -> Any:
+        # `true == 1` in Python, so Literal[1] alone would accept `version: true`.
+        if isinstance(v, bool):
+            raise ValueError(f"must be 1 (got {_short(v)})")
+        return v
+
     character: CharacterRules = Field(default_factory=CharacterRules)
     leveling: Leveling = Field(default_factory=Leveling)
     stats: list[StatRule] = Field(min_length=1, max_length=32)
@@ -323,7 +336,8 @@ class _YamlLimitError(Exception):
 
 
 class _LimitedLoader(yaml.SafeLoader):
-    """SafeLoader that refuses absurd nesting while composing (before any recursion blows up)."""
+    """SafeLoader that refuses absurd nesting while composing (before any recursion blows up),
+    keeps dates as plain strings and turns constructor crashes into readable errors."""
 
     def __init__(self, stream: str) -> None:
         super().__init__(stream)
@@ -339,6 +353,30 @@ class _LimitedLoader(yaml.SafeLoader):
         finally:
             self._depth -= 1
 
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
+        try:
+            return super().construct_object(node, deep)
+        except (yaml.YAMLError, _YamlLimitError, RecursionError):
+            raise
+        except Exception as exc:  # e.g. `!!int nope`, `!!float x`, `!!binary ...` -> ValueError/TypeError
+            shown = node.value if isinstance(node, yaml.ScalarNode) else node.tag
+            raise _YamlLimitError(
+                f"line {node.start_mark.line + 1}: cannot read {_short(shown)} as {_tag_name(node.tag)}"
+                f" ({type(exc).__name__})"
+            ) from None
+
+
+def _construct_timestamp_as_text(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    # Rules never need dates; unquoted `2026-02-30` would otherwise crash the date constructor.
+    return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+
+_LimitedLoader.add_constructor("tag:yaml.org,2002:timestamp", _construct_timestamp_as_text)
+
+
+def _tag_name(tag: str) -> str:
+    return tag.rsplit(":", 1)[-1] if tag.startswith("tag:yaml.org,2002:") else tag
+
 
 def _check_graph(root: yaml.Node) -> None:
     """Reject recursive aliases, duplicate keys and alias-expanded documents that are too big/deep."""
@@ -351,7 +389,8 @@ def _check_graph(root: yaml.Node) -> None:
             raise _YamlLimitError(f"line {node.start_mark.line + 1}: recursive alias")
         if key in memo:
             size, height = memo[key]
-            if depth + height > MAX_DEPTH:
+            # `height` counts this node itself, which sits at `depth`.
+            if depth + height - 1 > MAX_DEPTH:
                 raise _YamlLimitError(
                     f"line {node.start_mark.line + 1}: nested deeper than {MAX_DEPTH} levels"
                 )
@@ -365,8 +404,16 @@ def _check_graph(root: yaml.Node) -> None:
             children = list(node.value)
         elif isinstance(node, yaml.MappingNode):
             seen: dict[str, int] = {}
+            merge_line: int | None = None
             for k, v in node.value:
-                if isinstance(k, yaml.ScalarNode) and k.tag != "tag:yaml.org,2002:merge":
+                if isinstance(k, yaml.ScalarNode) and k.tag == "tag:yaml.org,2002:merge":
+                    if merge_line is not None:
+                        raise _YamlLimitError(
+                            f"line {k.start_mark.line + 1}: duplicate merge key '<<' "
+                            f"(first defined on line {merge_line}; use `<<: [*a, *b]` to merge several)"
+                        )
+                    merge_line = k.start_mark.line + 1
+                elif isinstance(k, yaml.ScalarNode):
                     if k.value in seen:
                         raise _YamlLimitError(
                             f"line {k.start_mark.line + 1}: duplicate key {k.value!r} "
@@ -389,8 +436,13 @@ def _check_graph(root: yaml.Node) -> None:
 
 def load_yaml(text: str) -> Any:
     """Parse YAML safely. Raises RulesValidationError with readable messages."""
-    if len(text.encode("utf-8")) > MAX_RULES_BYTES:
+    if len(text.encode("utf-8", "surrogatepass")) > MAX_RULES_BYTES:
         raise RulesValidationError([f"rules: file is larger than {MAX_RULES_BYTES // 1000} KB"])
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        line = text.count("\n", 0, exc.start) + 1
+        raise RulesValidationError([f"yaml: line {line}: invalid character (unpaired surrogate)"]) from None
     loader = _LimitedLoader(text)
     try:
         node = loader.get_single_node()
@@ -409,6 +461,10 @@ def load_yaml(text: str) -> Any:
         raise RulesValidationError([f"yaml: {exc}"]) from None
     except RecursionError:
         raise RulesValidationError([f"yaml: nested deeper than {MAX_DEPTH} levels"]) from None
+    except RulesValidationError:
+        raise
+    except Exception as exc:  # defensive: validation must report, never crash
+        raise RulesValidationError([f"yaml: could not read the file ({type(exc).__name__})"]) from None
     finally:
         loader.dispose()
 
@@ -472,6 +528,14 @@ def _format_error(err: ErrorDetails) -> str:
         msg = f"must be one of {ctx.get('expected')} (got {_short(got)})"
     elif t == "finite_number":
         msg = "must be a finite number"
+    elif t == "float_type":
+        msg = f"must be a number (got {_short(got)})"
+    elif t in ("int_type", "int_from_float"):
+        msg = f"must be a whole number (got {_short(got)})"
+    elif t == "bool_type":
+        msg = f"must be true or false (got {_short(got)})"
+    elif t == "string_type":
+        msg = f"must be text; put it in quotes (got {_short(got)})"
     elif t == "value_error":
         msg = str(ctx.get("error", err["msg"]))
     elif t == "model_type" or t == "dict_type":
@@ -549,7 +613,18 @@ def _cross_check(rules: Rules) -> list[str]:
 
 
 def parse_rules(text: str) -> Rules:
-    """Parse and fully validate rules YAML. Raises RulesValidationError."""
+    """Parse and fully validate rules YAML. Raises RulesValidationError, and nothing else."""
+    try:
+        return _parse_rules(text)
+    except RulesValidationError:
+        raise
+    except Exception as exc:  # defensive: any crash becomes a validation error, never a 500
+        raise RulesValidationError([f"rules: could not be validated ({type(exc).__name__})"]) from None
+
+
+def _parse_rules(text: str) -> Rules:
+    if not isinstance(text, str):
+        raise RulesValidationError(["rules: must be text"])
     data = load_yaml(text)
     if not isinstance(data, dict):
         raise RulesValidationError(["rules: top level must be a mapping (key: value pairs)"])

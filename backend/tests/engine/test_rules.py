@@ -203,7 +203,7 @@ INVALID: list[tuple[str, Mutator, str]] = [
         _set("character.titles.0.top_stat", "LUCK"),
         "character.titles[0].top_stat: unknown stat 'LUCK'",
     ),
-    ("xp per zero", _set("xp.0.per", 0), "xp[0].per: must be > 0"),
+    ("xp per zero", _set("xp.0.per", 0), "xp[0].per: must be >= 1e-06"),
     ("xp stat unknown", _set("xp.0.stat", "NOPE"), "xp[0].stat: unknown stat 'NOPE' (defined stats: STR)"),
     ("xp bad id", _set("xp.0.id", "Steps XP"), "xp[0].id: must match"),
     ("xp cap zero", _set("xp.0.daily_cap", 0), "xp[0].daily_cap: must be >= 1"),
@@ -397,3 +397,125 @@ def test_load_rules_file_errors(tmp_path: Path) -> None:
     bad.write_bytes(b"\xff\xfe\x00")
     with pytest.raises(RulesValidationError, match="not valid UTF-8"):
         load_rules_file(bad)
+
+
+# --- fix round 1: validation never raises, strict scalars, duplicate merge keys -----------
+
+
+def _default_with(old: str, new: str) -> str:
+    text = DEFAULT_RULES_PATH.read_text(encoding="utf-8")
+    assert old in text
+    return text.replace(old, new, 1)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        # malformed scalars must become errors, never exceptions
+        ("version: 1", "version: !!int nope", "yaml: line "),
+        ("version: 1", "version: !!float abc", "yaml: line "),
+        ("version: 1", "version: !!binary 'x!'", "yaml: line "),
+        ("version: 1", "version: !!timestamp 2026-02-30", "version: must be one of 1"),
+        # strict scalar types
+        ("version: 1", "version: true", "version: must be 1 (got True)"),
+        ("version: 1", 'version: "1"', "version: must be one of 1"),
+        ("target: 10000", "target: true", "stats[0].inputs[0].target: must be a number (got True)"),
+        ("target: 10000", 'target: "10000"', "stats[0].inputs[0].target: must be a number (got '10000')"),
+        ("window_days: 7", "window_days: 7.5", "stats[0].window_days: must be a whole number"),
+        ("window_days: 7", "window_days: yes", "stats[0].window_days: must be a whole number (got True)"),
+        ("name: Strength", "name: 2048", "stats[0].name: must be text; put it in quotes (got 2048)"),
+    ],
+)
+def test_malformed_and_loosely_typed_scalars_are_errors(old: str, new: str, expected: str) -> None:
+    errors = validate_rules_text(_default_with(old, new))
+    assert errors, "must be rejected"
+    assert errors[0].startswith(expected), errors
+
+
+def test_unquoted_impossible_date_does_not_crash() -> None:
+    # PyYAML's timestamp constructor raises ValueError on 2026-02-30; dates are kept as text instead.
+    text = _default_with("name: Adventurer", "name: 2026-02-30")
+    assert validate_rules_text(text) == []
+    assert parse_rules(text).character.name == "2026-02-30"
+    errors = validate_rules_text(_default_with("target: 10000", "target: 2026-02-30"))
+    assert errors == ["stats[0].inputs[0].target: must be a number (got '2026-02-30')"]
+
+
+def test_unpaired_surrogate_is_an_error() -> None:
+    text = DEFAULT_RULES_PATH.read_text(encoding="utf-8") + "\n# broken \ud800 char\n"
+    errors = validate_rules_text(text)
+    assert len(errors) == 1
+    assert errors[0].startswith("yaml: line ") and "unpaired surrogate" in errors[0]
+
+
+def test_repeated_merge_keys_are_rejected() -> None:
+    text = (
+        "version: 1\n"
+        "x: &a {target: 10000}\n"
+        "y: &b {weight: 1}\n"
+        "stats:\n"
+        "  - id: STR\n"
+        "    name: Strength\n"
+        "    inputs:\n"
+        "      - {metric: steps, <<: *a, <<: *b}\n"
+    )
+    errors = validate_rules_text(text)
+    assert errors == [
+        "yaml: line 8: duplicate merge key '<<' "
+        "(first defined on line 8; use `<<: [*a, *b]` to merge several)"
+    ]
+
+
+def test_single_merge_key_with_a_list_is_allowed() -> None:
+    text = (
+        "version: 1\n"
+        "stats:\n"
+        "  - id: STR\n"
+        "    name: Strength\n"
+        "    inputs:\n"
+        "      - &base {metric: steps, target: 10000}\n"
+        "      - {<<: [*base], metric: workout, target: 30}\n"
+    )
+    assert validate_rules_text(text) == []
+
+
+@pytest.mark.parametrize(("outer", "ok"), [(MAX_DEPTH - 12, True), (MAX_DEPTH - 11, False)])
+def test_aliased_subtree_depth_matches_inline_depth(outer: int, ok: bool) -> None:
+    # The same expanded tree must pass or fail identically whether written inline or via an alias.
+    # Depths: root mapping 1, `outer` lists from 2, then 10 inner lists, then the scalar.
+    inner = "[" * 10 + "1" + "]" * 10
+    inline = "a: " + "[" * outer + inner + "]" * outer + "\n"
+    aliased = f"s: &s {inner}\na: " + "[" * outer + "*s" + "]" * outer + "\n"
+    inline_deep = any("nested deeper" in e for e in validate_rules_text(inline))
+    aliased_deep = any("nested deeper" in e for e in validate_rules_text(aliased))
+    assert inline_deep == aliased_deep == (not ok)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\ud800",
+        "version: 1\x00",
+        "version: !!python/tuple [1]",
+        "? [a, b]\n: 1\n",
+        "{[1]: 2}",
+        "version: 1\nstats: !!set {a, b}\n",
+        "version: 1\nstats: [{id: STR, name: S, inputs: [{metric: steps, target: 1, field: !!binary AAAA}]}]",
+        "&a [*a]",
+        "version: 1e999",
+        "version: 1\ncharacter: {titles: [{title: x, min_level: 1e999}]}",
+        "version: 1\nstats: [{id: STR, name: S, inputs: [{metric: {a: 1}, target: 1}]}]",
+        "version: 1\nstats: [{id: STR, name: S, inputs: [{metric: [steps], target: 1}]}]",
+        "version: 1\nbuffs: [{when: {all: {not: []}}}]",
+    ],
+)
+def test_validation_never_raises(text: str) -> None:
+    errors = validate_rules_text(text)
+    assert errors and all(isinstance(e, str) and e for e in errors)
+    with pytest.raises(RulesValidationError):
+        parse_rules(text)
+
+
+def test_xp_per_has_a_sane_minimum() -> None:
+    errors = validate_rules_text(_default_with("per: 1000", "per: 1.0e-308"))
+    assert len(errors) == 1 and errors[0].endswith(".per: must be >= 1e-06")
