@@ -137,6 +137,26 @@ first comparison in `when`.
 **Errors.** Every error names its location, for example `quests[3].weekdays[0]: must be one of 'mon', 'tue', … (got 'monday')`.
 Unknown keys suggest the closest valid one.
 
+**Numbers: exact rules and limits** (CONTRACTS §7.1 items 9–10, decision 0011). Inside these limits every formula is exact;
+outside them the result is clamped as stated (no error, no overflow).
+
+| What | Rule | Example |
+|---|---|---|
+| `version` | the whole number `1` (`1.0` is an error) | `version: 1` |
+| XP rule units | `floor(value / per)`, exact, computed on the decimal numbers as written (no rounding up) | 99,999,999.99995 steps per 1 → 99,999,999 units; 0.3 per 0.1 → 3 |
+| `per` | at least 0.000001 (`1e-6`), at most 10^12; smaller is a validation error | `per: 0.5` |
+| XP per rule per day | `units × xp`, then `daily_cap`, and never more than 10^12 | `per: 0.000001, xp: 1000`, value 2 → 2,000,000,000 XP |
+| Level cost | `round(base_xp × growth^(n−1))`, half up, at least 1, exact up to 10^15 and 10^15 above that | base 100, growth 1.15: 100, 115, 132, 152; base 1, growth 2: level 50 costs 562,949,953,421,312, level 51+ costs 10^15 |
+| Highest level | 1000 (character and stats); at 1000 progress shows `0 / 0` while total XP keeps counting | base 1, growth 1: 999 XP = level 1000 |
+| `==`, `<=`, `>=` | equal within a relative 10^-9 (float noise) | 360.00000004 `<=` 360 holds |
+| `!=` | exactly `not ==` (same tolerance) | 100.00000001 `!=` 100 is false |
+| `<`, `>` | strict | 359.9999999 `<` 360 holds |
+
+**Incomplete today.** On the current day an input without data yet is ignored (whatever `missing` says), and a stat none of whose
+inputs has data yet keeps the window over the previous days: a 7-day stat shows the 7 days before today, a 1-day stat shows
+yesterday's value. Once the day is over it is scored with the configured `missing` (the next recompute, or any read after
+midnight, uses those past-day rules).
+
 ## Final check run
 
 ```
@@ -203,4 +223,57 @@ $ uv run pytest -s tests/engine/test_performance.py
 1 year: 100375 events, cold 2.12s, warm 0.70s
 $ gitleaks detect --no-banner --redact
 INF no leaks found
+```
+
+## Fix round 2 (after the Codex round-2 review)
+
+Branch rebased onto `main` (now including decision 0011 and decision 0012; contract and decision files exactly as on
+main). Three fix commits plus this report. Only ws-engine paths changed: `backend/statquest/engine/**`,
+`backend/tests/engine/**`, `config/rules.yaml`, this report.
+
+### Required fixes
+
+| # | Finding | Fix | Regression tests |
+|---|---|---|---|
+| 1 | Morning reset: an empty today took a window slot, so a 1-day stat went to 0 | On the current day, a stat with no input data has its window shifted to the previous `window_days` days (`StatDayResult.window_excludes_today`); today no longer occupies a calendar slot. Explanation: "STR shows yesterday's score until today's data arrives". Past days unchanged. | `test_one_day_window_keeps_yesterday_when_today_has_no_data_yet` (reviewer's case: 100 yesterday → 100 today, not 0; 0 once it is a past day), `test_today_without_data_does_not_take_a_calendar_slot` (3-day window = days 1–3, not 2–4) |
+| 2 | Failed rebuild mixed generations; a paused reader repopulated the cache | A **generation** = one successful recompute: `game_meta.generation` (uuid) + rules snapshot + rows + `game_daily_metrics`, a copy of the exact `daily_metrics` it evaluated, written in the same transaction. On-the-fly reads evaluate only that copy, never live `daily_metrics` (which a failed rebuild may already have replaced). The cache holds evaluations keyed by `(generation, today, through)`; an `_epoch` counter is bumped (and the cache cleared) at the end of every recompute, success or failure, and a read publishes only if the epoch it planned under is still current. | `test_paused_reader_never_publishes_an_old_generation[rebuild_fails=True/False]` (the reviewer's scenario made deterministic: the reader pauses inside evaluation via a patched `evaluate`; a 35-min workout arrives; dbt commits; the game write fails / succeeds; the reader resumes → it answers from its own generation, the cache stays empty, and the existing service equals a fresh service for tomorrow's buffs, character and breakdown), `test_failed_rebuild_keeps_fallback_reads_on_the_last_good_generation` |
+| 3 | `/history` vs `character(day)` disagreed after midnight; the 400-day shortcut dropped late achievement XP | **Consistency:** stored rows answer only while the clock's today equals the recompute's today. Otherwise (after midnight, before the next recompute) `history()`, `achievements()` and every single-day read (`character`, `stat_breakdown`, `buffs`, `quests`) use the **same** cached evaluation of the generation with the clock's today, i.e. exactly what a recompute now would store; days after the natural range extend that evaluation to the day. **Shortcut removed, made exact:** `evaluate()` iterates lazily; once 400 days have passed without data (beyond every window ≤ 365 and offset ≤ 366), only streak runs and `days` counters change, so it jumps straight to the next day a `streak`/`days` achievement can unlock (computed from the counters), evaluates that day in full (achievement XP, level cascade, titles), and continues; the requested day is always evaluated in full. `fast_forward=False` evaluates every day; tests compare both. Data dated > 31 days after today is now also ignored inside an extended range (§7.1 item 8). | `test_history_and_day_reads_agree_after_midnight` (reviewer's case: 100 → 50 in both `/history` and `character(day)`; every day of the range matches level, XP, xp_today, stats and buffs; a recompute afterwards stores exactly what was served, incl. achievements and quests), `test_xp_from_late_streak_achievements_is_not_dropped` (reviewer's case: day 500 has 1,000 XP, level 7, streak 500; 9999-12-31 also), `test_far_future_days_match_a_full_day_by_day_evaluation` (10 days from 0 to 1,500, incl. unlock boundaries 449/450/700/703), `test_day_500_includes_the_450_day_streak_achievement`, `test_far_future_day_is_fast`, `test_data_far_after_today_is_ignored_even_inside_an_extended_range` |
+| 4 | `version: 1.0` accepted | Before-validator rejects floats (and bools as before): `version: must be the whole number 1, without a decimal point (got 1.0)`. | 3 new cases in `test_malformed_and_loosely_typed_scalars_are_errors` (`1.0`, `1.00`, `1.0e+0`) |
+| 5 | Decision 0011 numeric range | **Exact floor:** `floor(value / per)` on the decimal values (each float's shortest round-trip repr, as an exact `Fraction`): 99,999,999.99995 / 1 → 99,999,999; 0.3 / 0.1 → 3; no tolerance. **XP clamp** per rule per day 10^12 (was 10^9): `per: 1e-6, xp: 1000`, value 2 → 2,000,000,000. `per` ≥ 1e-6 (already validated). **Level costs** exact with fractions up to 10^15, clamped above (cached per `(base_xp, growth)` as a cost table + cumulative thresholds; `level_for_xp` is a bisect). **Cap:** level 1000 → `xp_into_level = 0`, `xp_for_next_level = 0` (character and stats). **`!=`** = `not ==` (kept, now tested explicitly). Limits documented in the cookbook (table "Numbers: exact rules and limits") and in `config/rules.yaml` comments. | `test_xp_floor_is_exact_and_clamped_at_10_to_the_12` (8 cases), `test_exact_floor_in_an_evaluation`, `test_not_equal_is_exactly_not_equal`, `test_level_cap_shows_zero_progress` (incl. stat levels), `test_level_cost_is_exact_up_to_10_to_the_15_and_clamped_above` (2^49 exact, 2^50 clamped, 5 × 1.1 = 5.5 → 6) |
+
+### Optional
+- **Lock fallback fails closed:** a lock without `_is_owned()` whose repr says `<locked …>` but names no owner now counts as held
+  (recompute refused) instead of not held. Unlocked reprs and non-lock objects still give False (existing test kept).
+  `test_lock_fallback_fails_closed_when_the_owner_is_unknown`.
+
+### Existing assertions changed (contract amendment, not weakening)
+Decision 0011 changed three expected values; each is now the amended §7.1 result:
+- `test_level_is_capped`: `(1000, 10**12 - 999, 1)` → `(1000, 0, 0)` (cap shows 0/0).
+- `test_level_boundary_exact_xp_levels_up_with_zero_into_it`: `level_for_xp(999, 1, 1)` `(1000, 0, 1)` → `(1000, 0, 0)`; the other
+  three boundary assertions are unchanged.
+- `test_xp_for_rule_precision_and_overflow`: `0.7 + 0.1` per `0.1` was 8 ("float noise"); the exact floor gives 7, because
+  0.7 + 0.1 is 0.7999999999999999. The case stays in the table with the new expectation and comment.
+No test was deleted or skipped. The `test_explain` assertion for today without data is unchanged (still emitted).
+
+### Notes
+- `game_daily_metrics` is a new engine-owned table (CONTRACTS §3.3: `game_*` tables are engine-internal). It roughly doubles the
+  daily-metrics footprint (a year ≈ 5k rows), written in the same transaction as the other game tables.
+- On-the-fly cost: one evaluation of the generation per (generation, today, extension day); a year evaluates in ≈ 0.05–0.1 s,
+  9999-12-31 in ≈ 0.1 s; repeated reads are cached (max 4 evaluations).
+- Still open (contract question, not engine code): the custom-unit normalisation of `custom.*` kinds (Codex minor, round 1 and 2).
+
+### Final check run (fix round 2, rebased on main `b15e0cb`)
+
+```
+$ cd backend && uv sync --locked && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+All checks passed!
+65 files already formatted
+Success: no issues found in 38 source files
+486 passed, 2 warnings
+$ uv run pytest -q -s tests/engine/test_performance.py
+1 year: 100375 events, cold 2.40s, warm 0.67s
+reads: stored 0.02s, first after midnight 0.09s, cached 0.02s, 9999-12-31 0.07s, +30 days 0.10s
+$ gitleaks detect --no-banner --redact
+INF no leaks found
+$ git diff --check main...HEAD   -> clean
 ```
