@@ -15,6 +15,7 @@ from statquest.contracts import (
     ConnectorConfigError,
     ConnectorError,
     ConnectorMode,
+    ConnectorSettings,
     Event,
     HealthStatus,
     PullResult,
@@ -119,6 +120,16 @@ _PR_PAGE = TypeAdapter(_SearchPage[_PullRequest])
 _PULL_DETAILS = TypeAdapter(_PullDetails)
 _REVIEWS = TypeAdapter(list[_Review])
 _USER = TypeAdapter(_User)
+
+
+def github_credentials(settings: ConnectorSettings) -> tuple[str, str]:
+    token = settings.require("token")
+    username = settings.require("username")
+    if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?", username):
+        raise ConnectorConfigError("invalid GitHub username")
+    if not re.fullmatch(r"[!-~]+", token):
+        raise ConnectorConfigError("invalid GitHub token format")
+    return username, token
 
 
 def _retry_hint(response: httpx.Response) -> str:
@@ -278,12 +289,7 @@ class GitHubConnector(Connector):
     docs_url = "docs/connectors/github.md"
 
     def _client(self) -> tuple[httpx.AsyncClient, str]:
-        token = self.settings.require("token")
-        username = self.settings.require("username")
-        if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?", username):
-            raise ConnectorConfigError("invalid GitHub username")
-        if not re.fullmatch(r"[!-~]+", token):
-            raise ConnectorConfigError("invalid GitHub token format")
+        username, token = github_credentials(self.settings)
         return (
             httpx.AsyncClient(
                 base_url=_API,

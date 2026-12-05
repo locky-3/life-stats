@@ -87,6 +87,7 @@ class GitHubProfile(BaseModel):
     repositories: list[GitHubRepository]
     total_contributions: int | None
     days: list[GitHubContributionDay]
+    partial: bool
 
 
 class SyncRun(BaseModel):
