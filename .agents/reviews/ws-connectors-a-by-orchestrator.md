@@ -29,3 +29,21 @@ Ownership: `git diff --stat main...feat/ws-connectors-a` touches only owned path
 VERDICT: REQUEST_CHANGES
 1. Backfill all days since the last sync in mock `pull` (bounded to 90 days) + a test.
 2. Make short nights / great days RNG-driven and occasional (≈10–15%), with a smooth fitness arc + tests. Deterministic demo guarantee (updated after the integration trial, see ws-engine-by-orchestrator.md): **last night** (sleep ending today) is short (< 6h) so a debuff is active *today*, and **yesterday** had a workout ≥ 30 min (feeds the engine's new `offset_days: 1` buff), so the demo shows a buff and a debuff at any time of day.
+
+---
+
+# Round 2 (orchestrator) — head 0a9183c
+
+Verified the mock fixes by running `MockConnector.pull(None, {})` directly (uv, Python 3.12) in Europe/Warsaw,
+America/Los_Angeles and Pacific/Kiritimati:
+
+- ~16.5k events, 18 kinds, ids identical across two pulls (deterministic).
+- Sleep ending today: 339 / 339 / 322 min (< 6 h) → `sleep_deprived` available every morning.
+- Workout yesterday: 51 / 51 / 46 min (≥ 30) → a yesterday-driven positive buff (engine fix r1, `momentum`) can fire.
+- Short nights over 90 days: 11 (was 30) → RNG-driven, no longer periodic.
+- Backfill of missed days within 90 days: covered by the author's tests (reviewed, not weakened).
+
+Known, accepted: the mock sleep id changed (timestamp → date based); DBs seeded by the earlier trial may hold
+overlapping fictional sleep rows. Fresh installs are unaffected; documented in the report.
+
+VERDICT: APPROVE
