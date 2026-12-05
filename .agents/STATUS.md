@@ -8,12 +8,13 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @64b06cf | 2 · fix round 1 (relaunched) | Claude fixing 8 items; interrupted WIP kept on wip/ws-engine-fix-r1 |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 162 tests, gitleaks green. Follow-up queued (decision 0009) |
 | ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @3b50f79 | 2 · fix round 1 | Codex: REQUEST_CHANGES (6). Orchestrator: REQUEST_CHANGES (0006). Claude fixing |
-| ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @6c74a7d | 2 · review | Claude review running; orchestrator review next |
+| ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @1e2a429 | 2 · fix round 1 | Claude: REQUEST_CHANGES (3). Orchestrator: REQUEST_CHANGES (+ Spotify local files). Codex fixing |
 | ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @527850a | 1 · building (resumed) | Continue from partial: CI, e2e, Makefile, README, CONNECTORS.md |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-connectors-b Claude review: REQUEST_CHANGES (sleep split across awake gaps, import aborts on one bad record, Shortcuts double count); orchestrator adds Spotify local-file crash → fix r1 (Codex).
 - **ws-connectors-a merged** → integration → main (7d52052), pushed. Devops builder resumed. Decision 0009 (mock forced workout follow-up).
 - Claude usage limit hit (~17:xx); engine fix r1 + devops builder failed mid-run. After reset (18:20) relaunched: engine fix r1, connectors-a re-review r2, connectors-b review, frontend fix r1. Devops queued (4-agent cap). ws-connectors-a fix r1 done (0a9183c). Codex frontend review: REQUEST_CHANGES (6).
 - **ws-core merged** → integration → main (bae788a), pushed to origin. Codex frontend review launched.
