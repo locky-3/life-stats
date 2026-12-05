@@ -39,3 +39,15 @@ Reviewed `feat/ws-frontend` at `a8588041e224e6bec97904ca6099dcccd8904fe1`. The m
 
 VERDICT: REQUEST_CHANGES
 1. Reject out-of-range manual-entry timestamps with 422 before storing them. Test both start and end timestamps and confirm that the next mock `GET /events` still returns 200 with the prior entries.
+
+## Round 4
+
+Reviewed `feat/ws-frontend` at `e94579080c7daf2c6948e8ee81fc3d047c6f1583` for the remaining Round 3 finding. Claude authored the frontend workstream, and the Codex orchestrator made this final correction at the user's request.
+
+The mock validates ISO timestamps and Unix numbers against the UTC range for years 0001 through 9999. The handler returns a field-specific 422 for an invalid `ts` or `end_ts` before it inserts an event or updates the manual connector. The six regression cases preserve a prior event and confirm that the next `GET /events` still returns it with HTTP 200.
+
+I ran eight additional cases through the mock handlers. Offset ISO values normalized to the first and last supported UTC microseconds, and Unix milliseconds at both boundaries were accepted as both start and end timestamps. Each valid event appeared in the following event query with its timestamps intact. The invalid cases covered offset overflow on the start, offset underflow on the end, year zero on the end even when the offset would normalize it into year 0001, and Unix millisecond underflow on the end. Each returned a field-specific 422, preserved the full mock state, and left the prior event readable.
+
+All 178 frontend tests passed across 15 files. The focused suite with the eight temporary review cases passed all 43 tests in each of `Europe/Warsaw` and `America/St_Johns`. Lint, typecheck, formatting, and the production and mock builds with their bundle guards passed.
+
+VERDICT: APPROVE
