@@ -206,7 +206,7 @@ export function ConnectorCard({ connector: c }: { connector: ConnectorInfo }) {
   return (
     <article
       data-testid={`connector-${c.id}`}
-      className="panel flex flex-col gap-3 p-4"
+      className="panel flex min-w-0 flex-col gap-3 p-4"
       aria-labelledby={`connector-${c.id}-title`}
     >
       <header className="flex items-start justify-between gap-3">

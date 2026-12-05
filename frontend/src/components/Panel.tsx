@@ -23,9 +23,14 @@ export function Panel({
 }) {
   const headingId = id ? `${id}-title` : undefined;
   return (
-    <Tag className={`panel ${className}`} aria-labelledby={title ? headingId : undefined} id={id} {...rest}>
+    <Tag
+      className={`panel min-w-0 ${className}`}
+      aria-labelledby={title ? headingId : undefined}
+      id={id}
+      {...rest}
+    >
       {title ? (
-        <header className="flex items-center justify-between gap-3 border-b border-rim/70 px-4 py-3 sm:px-5">
+        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-rim/70 px-4 py-3 sm:px-5">
           <h2 className="panel-title" id={headingId}>
             {icon ? <span aria-hidden="true">{icon}</span> : null}
             {title}

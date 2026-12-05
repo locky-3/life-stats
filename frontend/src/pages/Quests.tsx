@@ -83,7 +83,7 @@ export function QuestsPage() {
                 {xpEarned} / {xpTotal} XP
               </p>
             </div>
-            <ul className="grid gap-2 md:grid-cols-2">
+            <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
               {list.map((q) => (
                 <QuestRow key={q.id} quest={q} color={colorOf(q.stat)} />
               ))}
@@ -128,7 +128,7 @@ export function QuestsPage() {
             title={all.length ? "Nothing here yet" : "No achievements defined"}
           />
         ) : (
-          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {shown.map((a) => (
               <AchievementCard key={a.id} achievement={a} />
             ))}

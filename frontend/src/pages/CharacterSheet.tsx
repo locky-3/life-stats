@@ -100,7 +100,7 @@ export function CharacterSheetPage() {
             <Skeleton className="h-5 w-full" />
           </div>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {Array.from({ length: 5 }, (_, i) => (
             <Skeleton key={i} className="h-44" />
           ))}
@@ -128,7 +128,7 @@ export function CharacterSheetPage() {
         {c.stats.length === 0 ? (
           <EmptyState title="No stats yet">Define stats in your rules file.</EmptyState>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {c.stats.map((s, i) => (
               <StatCard key={s.id} stat={s} index={i} />
             ))}
@@ -136,7 +136,7 @@ export function CharacterSheetPage() {
         )}
       </section>
 
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <Panel title="Active effects" icon="✨" id="effects">
           {c.active_buffs.length === 0 ? (
             <EmptyState title="No buffs or debuffs today">A clean slate. Keep it that way!</EmptyState>
@@ -153,7 +153,7 @@ export function CharacterSheetPage() {
         </Panel>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <Panel
           title="Today's quests"
           icon={<QuestIcon />}
@@ -198,7 +198,7 @@ export function CharacterSheetPage() {
           ) : recent.length === 0 ? (
             <EmptyState title="No achievements yet">Your first one is closer than you think.</EmptyState>
           ) : (
-            <ul className="grid gap-2">
+            <ul className="grid grid-cols-1 gap-2">
               {recent.map((a) => (
                 <AchievementCard key={a.id} achievement={a} />
               ))}

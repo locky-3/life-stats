@@ -103,7 +103,7 @@ export function ConnectorsPage() {
         </div>
       </header>
 
-      <div className="grid gap-5 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <Panel title="Manual entry" icon="✍️" id="manual-entry" className="lg:col-span-3">
           <ManualEntryForm />
         </Panel>
@@ -123,7 +123,7 @@ export function ConnectorsPage() {
         ) : sorted.length === 0 ? (
           <EmptyState icon={<PlugIcon />} title="No connectors installed" />
         ) : (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {sorted.map((c) => (
               <ConnectorCard key={c.id} connector={c} />
             ))}

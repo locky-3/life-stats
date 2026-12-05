@@ -14,7 +14,8 @@
     "test": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "test:layout": "node scripts/layout-check.mjs"
   },
   "dependencies": {
     "@codemirror/lang-yaml": "^6.1.3",

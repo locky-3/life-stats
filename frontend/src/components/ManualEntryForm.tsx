@@ -74,7 +74,7 @@ export function ManualEntryForm() {
       className="space-y-3"
       aria-label="Manual entry"
     >
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className="field-label" htmlFor={fieldId("kind")}>
             What
@@ -127,7 +127,7 @@ export function ManualEntryForm() {
         ) : null}
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className="field-label" htmlFor={fieldId("value")}>
             Value
@@ -164,7 +164,7 @@ export function ManualEntryForm() {
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className="field-label" htmlFor={fieldId("ts")}>
             When <span className="font-normal normal-case text-muted">(empty = now)</span>

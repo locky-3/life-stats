@@ -166,7 +166,7 @@ export function StatBreakdownPage() {
         </div>
       </section>
 
-      <div className="grid gap-5 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <Panel title="Why?" icon={<BookIcon />} id="explanation" className="lg:col-span-2">
           {b.explanation.length === 0 ? (
             <EmptyState title="Nothing to explain" />
@@ -229,7 +229,7 @@ export function StatBreakdownPage() {
         </Panel>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <Panel title="Modifiers" icon="🧪" id="modifiers" className="lg:col-span-2">
           {b.modifiers.length === 0 ? (
             <EmptyState title="No modifiers today">The value is exactly the window average.</EmptyState>
