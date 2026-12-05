@@ -7,16 +7,16 @@ telemetry.
 
 ## Scripts
 
-| command | what it does |
-|---|---|
-| `npm run dev` | dev server on :5173, proxies `/api` → `http://127.0.0.1:8000` |
-| `npm run dev:mock` / `VITE_MOCK_API=1 npm run dev` | dev server with the mock API (no backend needed) |
-| `npm run build` | type-check (`tsc -b`) and build to `dist/` (no mock code included) |
-| `npm run build:mock` | build with the mock API baked in (for demos / screenshots) |
-| `npm run preview` | serve `dist/` (also proxies `/api`) |
-| `npm run lint` / `typecheck` / `format` | eslint, `tsc --noEmit`, prettier |
-| `npm test -- --run` | vitest + Testing Library, all pages against the mock API |
-| `npm run screenshots` | after `build:mock`: starts `vite preview`, saves PNGs to `docs/screenshots/` (needs `npx playwright install chromium` once) |
+| command                                            | what it does                                                                                                                |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                      | dev server on :5173, proxies `/api` → `http://127.0.0.1:8000`                                                               |
+| `npm run dev:mock` / `VITE_MOCK_API=1 npm run dev` | dev server with the mock API (no backend needed)                                                                            |
+| `npm run build`                                    | type-check (`tsc -b`) and build to `dist/` (no mock code included)                                                          |
+| `npm run build:mock`                               | build with the mock API baked in (for demos / screenshots)                                                                  |
+| `npm run preview`                                  | serve `dist/` (also proxies `/api`)                                                                                         |
+| `npm run lint` / `typecheck` / `format`            | eslint, `tsc --noEmit`, prettier                                                                                            |
+| `npm test -- --run`                                | vitest + Testing Library, all pages against the mock API                                                                    |
+| `npm run screenshots`                              | after `build:mock`: starts `vite preview`, saves PNGs to `docs/screenshots/` (needs `npx playwright install chromium` once) |
 
 ## Mock API
 
