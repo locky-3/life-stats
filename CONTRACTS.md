@@ -312,8 +312,14 @@ commit, pull_request, learning), FOCUS (deep_work, screen_time lower-is-better),
 7. **delta_7d** uses 0 for days before tracking started.
 8. **Day range:** from the first day with data through `max(today, last day with data)`. Data dated more
    than 31 days after today (bad device clocks) is ignored.
-9. **XP rules:** `floor(value / per) * xp` (negative values give 0), then `daily_cap`.
-10. **Comparisons** `==`, `<=`, `>=` tolerate float noise (relative 1e-9).
+9. **XP rules:** `floor(value / per) * xp` (negative values give 0), then `daily_cap`. The floor is exact (no
+   tolerance; e.g. compute with `Decimal`/`Fraction` from the float values): 99,999,999.99995 / 1 → 99,999,999.
+   **Numeric range (decision 0011):** `per` ≥ 1e-6; XP per rule per day ≤ 10^12 (larger results are clamped);
+   level ≤ 1000 (a character at the cap shows level 1000 with `xp_into_level` = 0 and `xp_for_next_level` = 0);
+   per-level cost is `round(base_xp * growth^(n-1))` computed exactly while ≤ 10^15, clamped above. These
+   limits are documented in the rules cookbook; results inside them follow the formulas exactly.
+10. **Comparisons** `==`, `<=`, `>=` tolerate float noise (relative 1e-9); `!=` is exactly `not ==` (same
+    tolerance); `<`, `>` are strict.
 11. **Validation limits:** text ≤ 200 KB, nesting ≤ 24 levels (after alias expansion), ≤ 50,000 nodes after
     alias expansion, no recursive aliases, no duplicate keys, list caps per section (e.g. ≤ 32 stats).
 
