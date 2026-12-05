@@ -6,13 +6,15 @@ import hmac
 from datetime import datetime
 from typing import Annotated
 
+import httpx
 from anyio import to_thread
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from starlette.requests import ClientDisconnect
 
 from statquest.api import schemas
 from statquest.api.runtime import CurrentRuntime
 from statquest.api.upload import MIB, payload_headers, read_upload
+from statquest.connectors.github.profile import get_profile
 from statquest.contracts import (
     METRIC_KINDS,
     Connector,
@@ -99,6 +101,48 @@ async def manual_entry(body: schemas.ManualEntryIn, runtime: CurrentRuntime) -> 
         raise HTTPException(422, str(exc)) from None
     assert event is not None
     return event
+
+
+@router.get("/connectors/github/profile", response_model=schemas.GitHubProfile)
+async def github_profile(runtime: CurrentRuntime) -> schemas.GitHubProfile:
+    entry = registration(runtime, "github")
+    require_connector(entry, ConnectorMode.PULL)
+    login = entry.settings.get("username")
+    token = entry.settings.get("token")
+    if not login or not token:
+        raise HTTPException(409, "GitHub is not configured")
+    try:
+        return await get_profile(login, token)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in {401, 403}:
+            raise HTTPException(502, "GitHub refused profile access; check the configured token") from None
+        raise HTTPException(502, "GitHub profile is unavailable") from None
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "GitHub profile is unavailable") from None
+
+
+@router.get("/connectors/github/avatar/{avatar_id}")
+async def github_avatar(
+    avatar_id: Annotated[int, Path(gt=0, le=2**63 - 1)], runtime: CurrentRuntime
+) -> Response:
+    require_connector(registration(runtime, "github"), ConnectorMode.PULL)
+    try:
+        async with (
+            httpx.AsyncClient(timeout=5) as client,
+            client.stream("GET", f"https://avatars.githubusercontent.com/u/{avatar_id}?s=128") as upstream,
+        ):
+            upstream.raise_for_status()
+            media_type = upstream.headers.get("content-type", "").split(";")[0]
+            if media_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+                raise HTTPException(502, "GitHub avatar is unavailable")
+            body = bytearray()
+            async for chunk in upstream.aiter_bytes(chunk_size=16_384):
+                body.extend(chunk)
+                if len(body) > 256 * 1024:
+                    raise HTTPException(502, "GitHub avatar is unavailable")
+    except httpx.HTTPError:
+        raise HTTPException(502, "GitHub avatar is unavailable") from None
+    return Response(bytes(body), media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/connectors", response_model=list[schemas.ConnectorInfo])

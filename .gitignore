@@ -31,3 +31,7 @@ test-results/
 .agents/logs/
 
 .DS_Store
+
+# native macOS build output
+macos/.build/
+macos/dist/
