@@ -567,3 +567,206 @@ def test_history_reports_buff_kinds(db: SimpleDatabase, svc: EngineGameService) 
 
 def test_default_rules_file_is_the_tested_one() -> None:
     assert "id: momentum" in DEFAULT_RULES_PATH.read_text(encoding="utf-8")
+
+
+# --- fix round 2: one generation per read, consistent day reads (Codex round-2 review) ---------
+
+
+def _momentum(svc: EngineGameService, day: date) -> bool:
+    return "momentum" in {b.id for b in svc.buffs(day)}
+
+
+@pytest.mark.parametrize("rebuild_fails", [True, False])
+def test_paused_reader_never_publishes_an_old_generation(
+    db: SimpleDatabase,
+    svc: EngineGameService,
+    rules_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rebuild_fails: bool,
+) -> None:
+    # finding 2: a read for tomorrow's buffs pauses after copying the generation's metrics; meanwhile
+    # a 35-minute workout arrives, dbt commits new metrics and the game-table write fails (or succeeds)
+    _seed(db)
+    assert svc.recompute().ok
+    tomorrow = TODAY + timedelta(days=1)
+
+    real_evaluate = service_mod.evaluate
+    reader_ident: list[int] = []
+    paused, go = threading.Event(), threading.Event()
+
+    def pausing_evaluate(*args: Any, **kwargs: Any) -> Any:
+        if reader_ident and threading.get_ident() == reader_ident[0] and not go.is_set():
+            paused.set()
+            assert go.wait(30)
+        return real_evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(service_mod, "evaluate", pausing_evaluate)
+    paused_result: list[bool] = []
+
+    def reader() -> None:
+        reader_ident.append(threading.get_ident())
+        paused_result.append(_momentum(svc, tomorrow))
+
+    t = threading.Thread(target=reader)
+    t.start()
+    assert paused.wait(30)  # the reader holds the old generation's metrics, outside the lock
+
+    insert_events(
+        db,
+        [
+            (
+                "w1",
+                "workout",
+                utc("2026-01-03T09:00:00+00:00"),
+                utc("2026-01-03T09:35:00+00:00"),
+                35.0,
+                "minutes",
+            )
+        ],
+    )
+    real_insert = service_mod._insert
+    if rebuild_fails:
+
+        def failing_insert(con: Any, table: str, rows: Any) -> None:
+            if table == "game_quests_daily":
+                raise RuntimeError("simulated game-table write failure")
+            real_insert(con, table, rows)
+
+        monkeypatch.setattr(service_mod, "_insert", failing_insert)
+    assert svc.recompute().ok is not rebuild_fails
+    with db.connect() as con:  # dbt did build the new metrics either way
+        assert con.execute("SELECT count(*) FROM daily_metrics WHERE kind = 'workout'").fetchone() == (1,)
+
+    go.set()
+    t.join(30)
+    assert paused_result == [False]  # the paused read answers from the generation it started on
+    assert svc._eval_cache == {}  # ... but never publishes it after the invalidation
+
+    fresh = EngineGameService(db, rules_file, "Europe/Warsaw", clock=fixed_clock(TODAY))
+    # failed rebuild: the last successful generation (no workout) everywhere; success: the new one
+    assert _momentum(svc, tomorrow) is _momentum(fresh, tomorrow) is not rebuild_fails
+    assert svc.character(tomorrow) == fresh.character(tomorrow)
+    assert svc.stat_breakdown("STR", tomorrow) == fresh.stat_breakdown("STR", tomorrow)
+
+    monkeypatch.setattr(service_mod, "_insert", real_insert)
+    assert svc.recompute().ok
+    assert _momentum(svc, tomorrow) and _momentum(fresh, tomorrow)
+
+
+def test_failed_rebuild_keeps_fallback_reads_on_the_last_good_generation(
+    db: SimpleDatabase, svc: EngineGameService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed(db)
+    assert svc.recompute().ok
+    later = TODAY + timedelta(days=2)
+    before = (svc.character(later), svc.buffs(later), svc.quests(later))
+    insert_events(db, [("s9", "steps", utc("2026-01-03T12:00:00+00:00"), None, 20000.0, "count")])
+
+    def failing_write(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("simulated game-table write failure")
+
+    monkeypatch.setattr(svc, "_write", failing_write)
+    assert not svc.recompute().ok
+    # daily_metrics already has the new steps, but the game tables and the fallback do not mix them in
+    assert (svc.character(later), svc.buffs(later), svc.quests(later)) == before
+    assert svc.character().total_xp == before[0].total_xp
+
+
+def _one_day_str_rules(tmp_path: Path, **extra: Any) -> Path:
+    import yaml
+
+    from tests.engine.conftest import rules_dict
+
+    data = rules_dict(
+        stats=[
+            {
+                "id": "STR",
+                "name": "Strength",
+                "window_days": 1,
+                "inputs": [
+                    {"metric": "steps", "target": 10000, "weight": 1},
+                    {"metric": "workout", "target": 30, "weight": 1},
+                ],
+            }
+        ],
+        **extra,
+    )
+    path = tmp_path / "one_day.yaml"
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _str(ch: schemas.Character) -> float:
+    return next(s.value for s in ch.stats if s.id == "STR")
+
+
+def test_history_and_day_reads_agree_after_midnight(db: SimpleDatabase, tmp_path: Path) -> None:
+    # finding 3: today's one-day STR with steps present and the workout still missing
+    insert_events(db, [("s1", "steps", utc("2026-01-03T09:00:00+00:00"), None, 10000.0, "count")])
+    now = {"day": TODAY}
+    svc = EngineGameService(db, _one_day_str_rules(tmp_path), "UTC", clock=lambda: now["day"])
+    assert svc.recompute().ok
+    assert _str(svc.character(TODAY)) == 100.0  # incomplete day: the workout is ignored
+    assert svc.history(TODAY, TODAY)[0].stats["STR"] == 100.0
+
+    now["day"] = TODAY + timedelta(days=1)  # midnight, no recompute yet
+    assert _str(svc.character(TODAY)) == 50.0  # a past day: the missing workout counts as 0
+    hist = svc.history(TODAY - timedelta(days=3), TODAY + timedelta(days=1))
+    by_day = {h.day: h for h in hist}
+    assert by_day[TODAY].stats["STR"] == 50.0  # was 100 from the stale row
+    assert svc.stat_breakdown("STR", TODAY).value == 50.0
+    for d, h in by_day.items():
+        ch = svc.character(d)
+        assert (h.level, h.total_xp, h.xp_gained, h.stats) == (
+            ch.level,
+            ch.total_xp,
+            ch.xp_today,
+            {s.id: s.value for s in ch.stats},
+        )
+        assert h.buffs == [b.id for b in svc.buffs(d)]
+    # the new today has no data: a one-day window shows yesterday's value
+    assert _str(svc.character(now["day"])) == 50.0
+    stale = (hist, svc.achievements(), svc.character(TODAY), svc.quests(TODAY))
+    assert svc.recompute().ok  # a recompute stores exactly what was served
+    hist2 = svc.history(TODAY - timedelta(days=3), TODAY + timedelta(days=1))
+    assert (hist2, svc.achievements(), svc.character(TODAY), svc.quests(TODAY)) == stale
+
+
+def test_xp_from_late_streak_achievements_is_not_dropped(db: SimpleDatabase, tmp_path: Path) -> None:
+    # finding 3: a streak with `missing: true` and a 450-day achievement worth 1,000 XP
+    insert_events(db, [("s1", "steps", utc("2026-01-03T09:00:00+00:00"), None, 10000.0, "count")])
+    path = _one_day_str_rules(
+        tmp_path,
+        streaks=[
+            {
+                "id": "idle",
+                "name": "Idle",
+                "when": {"metric": "steps", "op": ">=", "value": 1, "missing": True},
+            }
+        ],
+        achievements=[
+            {"id": "s450", "title": "S450", "xp": 1000, "criterion": {"streak": {"id": "idle", "gte": 450}}}
+        ],
+    )
+    svc = EngineGameService(db, path, "UTC", clock=fixed_clock(TODAY))
+    assert svc.recompute().ok
+    assert svc.character(TODAY + timedelta(days=448)).total_xp == 0
+    day500 = svc.character(TODAY + timedelta(days=500))
+    assert day500.total_xp == 1000  # unlocked on day 449 (TODAY counts as the first day)
+    assert day500.level == 7  # 100+115+132+152+175+201 = 875 <= 1000 < 875 + 231
+    assert {s.id: s.current for s in day500.streaks} == {"idle": 500}
+    far = svc.character(date(9999, 12, 31))  # exact and fast, however far
+    assert far.total_xp == 1000 and far.as_of == date(9999, 12, 31)
+
+
+def test_lock_fallback_fails_closed_when_the_owner_is_unknown() -> None:
+    # Codex minor: a lock that says it is locked but not by whom must not let dbt run
+    class OpaqueLock:
+        def __init__(self, locked: bool) -> None:
+            self.locked = locked
+
+        def __repr__(self) -> str:
+            return f"<{'locked' if self.locked else 'unlocked'} somelib.Lock object at 0x1>"
+
+    assert lock_held_by_current_thread(OpaqueLock(True))
+    assert not lock_held_by_current_thread(OpaqueLock(False))

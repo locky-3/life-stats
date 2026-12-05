@@ -4,6 +4,13 @@
 every `game_*` table in a single DuckDB transaction, so readers see either the old or the new
 state and never a half-written one. Every read method is served from those tables plus a
 snapshot of the rules that produced them (stored in `game_meta`).
+
+A *generation* is one successful recompute: its rules (`game_meta`), its result rows and the exact
+daily metrics it evaluated (`game_daily_metrics`, a copy written in the same transaction). Days the
+stored rows can't answer (after the last computed day, or every day once the clock passed the
+recompute's "today") are evaluated on the fly from that same generation only, never from a
+`daily_metrics` table that a later, failed rebuild may already have replaced. On-the-fly results are
+cached per generation, and a read that started before an invalidation never publishes its result.
 """
 
 from __future__ import annotations
@@ -16,6 +23,7 @@ import os
 import re
 import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -51,6 +59,11 @@ Clock = Callable[[], date]
 # Engine-owned tables (CONTRACTS.md §3.3). Table names are constants, never user input.
 _TABLES: dict[str, str] = {
     "game_meta": "key VARCHAR PRIMARY KEY, value VARCHAR",
+    # the daily metrics this generation evaluated (filled from `daily_metrics` in the write transaction)
+    "game_daily_metrics": (
+        'day DATE, kind VARCHAR, unit VARCHAR, "sum" DOUBLE, "avg" DOUBLE, "min" DOUBLE, "max" DOUBLE, '
+        '"count" BIGINT'
+    ),
     "game_character_daily": (
         "day DATE PRIMARY KEY, level INTEGER, total_xp BIGINT, xp_gained BIGINT, "
         "xp_into_level BIGINT, xp_for_next_level BIGINT, title VARCHAR"
@@ -100,14 +113,19 @@ def lock_held_by_current_thread(lock: Any) -> bool:
 
     Uses `RLock._is_owned()` (CPython's C and Python RLock both provide it; it is what
     `threading.Condition` relies on). Fallback: parse the owner thread id from `repr(lock)`
-    (`<locked _thread.RLock object owner=123 count=1 ...>`). If neither works, returns False.
+    (`<locked _thread.RLock object owner=123 count=1 ...>`). A lock that reports itself locked
+    without saying by whom fails closed (True: the caller refuses to run dbt rather than risk it
+    next to its own open connection); an unlocked one, or an object that is no lock, gives False.
     """
     is_owned = getattr(lock, "_is_owned", None)
     if callable(is_owned):
         with contextlib.suppress(Exception):
             return bool(is_owned())
-    match = re.search(r"owner=(\d+)", repr(lock))
-    return match is not None and int(match.group(1)) == threading.get_ident()
+    text = repr(lock)
+    match = re.search(r"owner=(\d+)", text)
+    if match is not None:
+        return int(match.group(1)) == threading.get_ident()
+    return text.startswith("<locked")
 
 
 @dataclass(slots=True)
@@ -128,12 +146,17 @@ class _DayView:
 
 @dataclass(frozen=True, slots=True)
 class _Evaluate:
-    """A day that needs an on-the-fly evaluation (done after the connection is closed)."""
+    """An on-the-fly evaluation of one generation, done after the connection is closed.
+
+    `through` is None for the natural range (first day with data .. max(today, last data day)), which
+    is what a recompute now would store; otherwise the range is extended to that day.
+    """
 
     key: tuple[Any, ...]
     metrics: Metrics
     today: date
-    day: date
+    through: date | None
+    epoch: int
 
 
 class EngineGameService:
@@ -157,8 +180,11 @@ class EngineGameService:
         kwargs: dict[str, Any] = {} if dbt_project_dir is None else {"project_dir": dbt_project_dir}
         self._dbt = DbtRunner(Path(db.path), timezone, **kwargs)
         self._rules_cache: dict[str, Rules] = {}
-        self._view_cache: dict[tuple[Any, ...], _DayView] = {}
+        self._eval_cache: dict[tuple[Any, ...], Evaluation] = {}
         self._cache_lock = threading.Lock()
+        self._epoch = 0
+        """Bumped (with the caches cleared) whenever a recompute ends, successful or not. A read that
+        planned under an older epoch may still answer its own request, but never fills the cache."""
 
     # ------------------------------------------------------------------ recompute
 
@@ -197,7 +223,8 @@ class EngineGameService:
             error = f"recompute failed: {type(exc).__name__}: {_clip(str(exc))}"
         finally:
             with self._cache_lock:
-                self._view_cache.clear()
+                self._epoch += 1
+                self._eval_cache.clear()
         if error:
             log.warning("recompute failed: %s", error)
             return _failed(started, error)
@@ -216,6 +243,7 @@ class EngineGameService:
     ) -> None:
         rows = _rows(ev, {b.id: b.kind for b in rules.buffs})
         meta = [
+            ("generation", uuid.uuid4().hex),
             ("rules_hash", _hash(rules_text)),
             ("rules_text", rules_text),
             ("computed_at", at.isoformat()),
@@ -228,6 +256,11 @@ class EngineGameService:
             for table, ddl in _TABLES.items():
                 con.execute(f"CREATE OR REPLACE TABLE {table} ({ddl})")
             _insert(con, "game_meta", meta)
+            # The same rows `_read_metrics` returned: dbt only runs under `db.lock`, which we hold.
+            con.execute(
+                'INSERT INTO game_daily_metrics SELECT day, kind, unit, "sum", "avg", "min", "max", "count" '
+                "FROM daily_metrics"
+            )
             for table, table_rows in rows.items():
                 _insert(con, table, table_rows)
             con.execute("COMMIT")
@@ -309,51 +342,64 @@ class EngineGameService:
     def _today(self) -> date:
         return self._clock()
 
-    def _plan_day(self, con: duckdb.DuckDBPyConnection, rules: Rules, day: date) -> _DayView | _Evaluate:
+    def _stale(self, meta: Mapping[str, str], today: date) -> bool:
+        """True when the stored rows no longer match what a recompute would store now: the clock
+        moved past the recompute's "today", whose rows used the incomplete-day semantics."""
+        return _parse_day(meta.get("today")) != today
+
+    def _natural_plan(
+        self,
+        con: duckdb.DuckDBPyConnection,
+        meta: Mapping[str, str],
+        today: date,
+        through: date | None = None,
+    ) -> Evaluation | _Evaluate:
+        """This generation evaluated with the clock's `today` (cached, or a plan to evaluate)."""
+        key = (_generation(meta), today, through)
+        with self._cache_lock:
+            cached = self._eval_cache.get(key)
+            epoch = self._epoch
+        if cached is not None:
+            return cached
+        return _Evaluate(key, _read_metrics_or_empty(con, "game_daily_metrics"), today, through, epoch)
+
+    def _run(self, rules: Rules, plan: Evaluation | _Evaluate) -> Evaluation:
+        """Evaluate a plan (outside the database lock) and cache it if no recompute ended meanwhile."""
+        if isinstance(plan, Evaluation):
+            return plan
+        ev = evaluate(rules, plan.metrics, plan.today, plan.through)
+        with self._cache_lock:
+            if self._epoch == plan.epoch:  # otherwise this generation is gone: don't publish it
+                if len(self._eval_cache) >= 4:
+                    self._eval_cache.clear()
+                self._eval_cache[plan.key] = ev
+        return ev
+
+    def _plan_day(
+        self, con: duckdb.DuckDBPyConnection, rules: Rules, day: date
+    ) -> _DayView | tuple[Evaluation | _Evaluate, date]:
         """The requested day with §7.1 semantics, whether or not the last recompute stored it.
 
-        * Stored rows are used when the day was computed and its "incomplete day" status is unchanged
-          (the clock's today equals the today of the last recompute, or the day is before both).
+        * Stored rows answer when the clock's today equals the recompute's today and the day was
+          computed. `history()` uses the same rule, so both always agree.
         * Days before tracking started (§7.1 item 8) are the zero state: level 1, no XP, stats 0,
           no buffs, streaks 0, title by the usual first match (`top_stat` never matches at 0).
-        * Any other day (after the last computed day, or after midnight without a recompute) is
-          evaluated on the fly from the stored daily metrics and the snapshot rules, so streaks,
-          buffs, modifiers, stat windows and titles follow the same rules as computed days.
+        * Otherwise the generation is evaluated on the fly with the clock's today (exactly what a
+          recompute now would store), extended to the day if it is after the natural range.
         """
-        meta = dict(_fetchall(con, "SELECT key, value FROM game_meta"))
+        meta = _meta(con)
         first = _parse_day(meta.get("first_day"))
         last = _parse_day(meta.get("last_day"))
-        stored_today = _parse_day(meta.get("today"))
         today = self._today()
         if first is not None and day < first:
             return _zero_view(rules)
-        if (
-            first is not None
-            and last is not None
-            and stored_today is not None
-            and first <= day <= last
-            and (stored_today == today or day < min(stored_today, today))
-        ):
+        if not self._stale(meta, today) and first is not None and last is not None and first <= day <= last:
             view = _stored_view(con, day)
             if view is not None:
                 return view
-        key = (meta.get("rules_hash"), meta.get("computed_at"), today, day)
-        with self._cache_lock:
-            cached = self._view_cache.get(key)
-        if cached is not None:
-            return cached
-        return _Evaluate(key, _read_metrics_or_empty(con), today, day)
-
-    def _resolve(self, rules: Rules, plan: _DayView | _Evaluate) -> _DayView:
-        """Evaluate a planned day (outside the database lock) and cache the result."""
-        if isinstance(plan, _DayView):
-            return plan
-        view = _evaluated_view(rules, plan.metrics, plan.today, plan.day)
-        with self._cache_lock:
-            if len(self._view_cache) > 32:
-                self._view_cache.clear()
-            self._view_cache[plan.key] = view
-        return view
+        natural_end = _natural_end(con, today)
+        through = None if day <= natural_end else day
+        return self._natural_plan(con, meta, today, through), day
 
     def _read_day(self, day: date) -> tuple[Rules | None, _DayView | None]:
         with self._db.connect() as con:
@@ -361,7 +407,11 @@ class EngineGameService:
             plan = self._plan_day(con, rules, day) if rules else None
         if rules is None or plan is None:
             return rules, None
-        return rules, self._resolve(rules, plan)
+        if isinstance(plan, _DayView):
+            return rules, plan
+        ev = self._run(rules, plan[0])
+        result = next((r for r in reversed(ev.days) if r.day == day), None)
+        return rules, _zero_view(rules) if result is None else _view_from_result(rules, result)
 
     # ------------------------------------------------------------------ reads
 
@@ -454,41 +504,19 @@ class EngineGameService:
         )
 
     def history(self, start: date, end: date) -> list[schemas.HistoryDay]:
+        """Stored rows, or (after midnight, before the next recompute) the same on-the-fly evaluation
+        that single-day reads use, so `/history` and `character(day)` always agree."""
         with self._db.connect() as con:
-            rows = _fetchall(
-                con,
-                "SELECT day, level, total_xp, xp_gained FROM game_character_daily "
-                "WHERE day BETWEEN ? AND ? ORDER BY day",
-                [start, end],
-            )
-            stats = _fetchall(
-                con,
-                "SELECT day, stat_id, value FROM game_stat_daily WHERE day BETWEEN ? AND ? ORDER BY stat_id",
-                [start, end],
-            )
-            buffs = _fetchall(
-                con,
-                "SELECT day, buff_id, kind FROM game_buffs_daily WHERE day BETWEEN ? AND ? ORDER BY buff_id",
-                [start, end],
-            )
-        by_day_stats: dict[date, dict[str, float]] = {}
-        for d, sid, value in stats:
-            by_day_stats.setdefault(d, {})[sid] = float(value)
-        by_day_buffs: dict[date, dict[str, Literal["buff", "debuff"]]] = {}
-        for d, bid, kind in buffs:
-            by_day_buffs.setdefault(d, {})[bid] = "debuff" if kind == "debuff" else "buff"
-        return [
-            schemas.HistoryDay(
-                day=d,
-                level=int(level),
-                total_xp=int(total),
-                xp_gained=int(gained),
-                stats=by_day_stats.get(d, {}),
-                buffs=list(by_day_buffs.get(d, {})),
-                buff_kinds=by_day_buffs.get(d, {}),
-            )
-            for d, level, total, gained in rows
-        ]
+            meta = _meta(con)
+            today = self._today()
+            rules = self._snapshot(con) if meta and self._stale(meta, today) else None
+            if rules is not None:
+                plan = self._natural_plan(con, meta, today)
+            else:
+                return _stored_history(con, start, end)
+        ev = self._run(rules, plan)
+        kinds = {b.id: b.kind for b in rules.buffs}
+        return [_history_day(r, kinds) for r in ev.days if start <= r.day <= end]
 
     def daily_metrics(
         self, start: date, end: date, kinds: list[str] | None = None
@@ -547,11 +575,21 @@ class EngineGameService:
         return out
 
     def achievements(self) -> list[schemas.Achievement]:
+        plan: Evaluation | _Evaluate | None = None
         with self._db.connect() as con:
             rules = self._snapshot(con)
-            rows = _fetchall(con, "SELECT achievement_id, unlocked_on, progress FROM game_achievements")
+            meta = _meta(con)
+            today = self._today()
+            if rules is not None and meta and self._stale(meta, today):
+                plan = self._natural_plan(con, meta, today)  # agree with the on-the-fly day reads
+                rows: list[Any] = []
+            else:
+                rows = _fetchall(con, "SELECT achievement_id, unlocked_on, progress FROM game_achievements")
         if rules is None:
             return []
+        if plan is not None:
+            ev = self._run(rules, plan)
+            rows = [(a.achievement_id, a.unlocked_on, round(a.progress, 4)) for a in ev.achievements.values()]
         by_id = {r[0]: r for r in rows}
         out: list[schemas.Achievement] = []
         for a in rules.achievements:
@@ -643,41 +681,91 @@ def _zero_view(rules: Rules) -> _DayView:
     )
 
 
-FALLBACK_HORIZON_DAYS = 400
-"""Requests further than this after the last data/today are evaluated up to the horizon and then
-extrapolated: with no data for longer than every window (≤ 365 days) and offset (≤ 366 days),
-XP, levels, stats, buffs and conditions no longer change, only streak runs keep growing."""
-
-
-def _evaluated_view(rules: Rules, metrics: Metrics, today: date, day: date) -> _DayView:
-    last_data = max((d for d in metrics if d <= today + timedelta(days=MAX_FUTURE_DAYS)), default=today)
-    horizon = max(today, last_data) + timedelta(days=FALLBACK_HORIZON_DAYS)
-    through = min(day, horizon)
-    ev = evaluate(rules, metrics, today, through)
-    result = next((r for r in ev.days if r.day == through), None)
-    if result is None:  # requested day before the first evaluated day
-        return _zero_view(rules)
-    rows: dict[str, list[tuple[Any, ...]]] = {t: [] for t in _TABLES if t != "game_meta"}
+def _view_from_result(rules: Rules, result: DayResult) -> _DayView:
+    """A `_DayView` from an evaluated day, through the same row conversion (and rounding) as storage."""
+    rows: dict[str, list[tuple[Any, ...]]] = {t: [] for t in _TABLES if t not in _NOT_DAY_TABLES}
     _day_rows(result, rows, {b.id: b.kind for b in rules.buffs})
-    extra = (day - through).days
-    streaks: dict[str, tuple[int, int, bool]] = {}
-    for _, sid, current, best, active in rows["game_streaks_daily"]:
-        if extra and active:  # the condition holds every day from here on
-            current += extra
-            best = max(best, current + 1)
-        streaks[sid] = (current, best, active)
     return _DayView(
         level=result.level,
         total_xp=result.total_xp,
-        xp_gained=result.xp_gained if extra == 0 else 0,
+        xp_gained=result.xp_gained,
         xp_into_level=result.xp_into_level,
         xp_for_next_level=result.xp_for_next_level,
         title=result.title,
         stats={r[1]: _StatRow(r[1:]) for r in rows["game_stat_daily"]},
         buffs={r[1]: r[3] for r in rows["game_buffs_daily"]},
         quests={r[1]: (float(r[2]), r[3] or "", bool(r[5])) for r in rows["game_quests_daily"]},
-        streaks=streaks,
+        streaks={r[1]: (int(r[2]), int(r[3]), bool(r[4])) for r in rows["game_streaks_daily"]},
     )
+
+
+def _history_day(d: DayResult, buff_kinds: Mapping[str, str]) -> schemas.HistoryDay:
+    """Same values and order as `_stored_history` builds from the stored rows."""
+    kinds: dict[str, Literal["buff", "debuff"]] = {
+        b.buff_id: "debuff" if buff_kinds.get(b.buff_id) == "debuff" else "buff"
+        for b in sorted(d.buffs, key=lambda b: b.buff_id)
+    }
+    return schemas.HistoryDay(
+        day=d.day,
+        level=d.level,
+        total_xp=d.total_xp,
+        xp_gained=d.xp_gained,
+        stats={sid: _r2(d.stats[sid].value) for sid in sorted(d.stats)},
+        buffs=list(kinds),
+        buff_kinds=kinds,
+    )
+
+
+def _stored_history(con: duckdb.DuckDBPyConnection, start: date, end: date) -> list[schemas.HistoryDay]:
+    rows = _fetchall(
+        con,
+        "SELECT day, level, total_xp, xp_gained FROM game_character_daily "
+        "WHERE day BETWEEN ? AND ? ORDER BY day",
+        [start, end],
+    )
+    stats = _fetchall(
+        con,
+        "SELECT day, stat_id, value FROM game_stat_daily WHERE day BETWEEN ? AND ? ORDER BY stat_id",
+        [start, end],
+    )
+    buffs = _fetchall(
+        con,
+        "SELECT day, buff_id, kind FROM game_buffs_daily WHERE day BETWEEN ? AND ? ORDER BY buff_id",
+        [start, end],
+    )
+    by_day_stats: dict[date, dict[str, float]] = {}
+    for d, sid, value in stats:
+        by_day_stats.setdefault(d, {})[sid] = float(value)
+    by_day_buffs: dict[date, dict[str, Literal["buff", "debuff"]]] = {}
+    for d, bid, kind in buffs:
+        by_day_buffs.setdefault(d, {})[bid] = "debuff" if kind == "debuff" else "buff"
+    return [
+        schemas.HistoryDay(
+            day=d,
+            level=int(level),
+            total_xp=int(total),
+            xp_gained=int(gained),
+            stats=by_day_stats.get(d, {}),
+            buffs=list(by_day_buffs.get(d, {})),
+            buff_kinds=by_day_buffs.get(d, {}),
+        )
+        for d, level, total, gained in rows
+    ]
+
+
+def _meta(con: duckdb.DuckDBPyConnection) -> dict[str, str]:
+    return dict(_fetchall(con, "SELECT key, value FROM game_meta"))
+
+
+def _generation(meta: Mapping[str, str]) -> str | None:
+    return meta.get("generation") or meta.get("computed_at")
+
+
+def _natural_end(con: duckdb.DuckDBPyConnection, today: date) -> date:
+    """Last day a recompute now would store: max(today, last valid data day of this generation)."""
+    limit = today + timedelta(days=MAX_FUTURE_DAYS)
+    row = _fetchone(con, "SELECT max(day) FROM game_daily_metrics WHERE day <= ?", [limit])
+    return today if row is None else max(today, row[0])
 
 
 def _stat_value(rules: Rules, s: StatRule, row: _StatRow | None) -> schemas.StatValue:
@@ -797,9 +885,14 @@ def _fetchone(con: duckdb.DuckDBPyConnection, sql: str, params: Sequence[Any] = 
     return rows[0]
 
 
-def _read_metrics(con: duckdb.DuckDBPyConnection) -> dict[date, dict[str, MetricDay]]:
+def _read_metrics(
+    con: duckdb.DuckDBPyConnection, table: str = "daily_metrics"
+) -> dict[date, dict[str, MetricDay]]:
+    """`table` is `daily_metrics` (dbt's output) or `game_daily_metrics` (a generation's copy)."""
+    if table not in ("daily_metrics", "game_daily_metrics"):
+        raise ValueError(table)
     rows = con.execute(
-        'SELECT day, kind, unit, "sum", "avg", "min", "max", "count" FROM daily_metrics'
+        f'SELECT day, kind, unit, "sum", "avg", "min", "max", "count" FROM {table}'  # noqa: S608 - constant
     ).fetchall()
     out: dict[date, dict[str, MetricDay]] = {}
     for d, kind, unit, s, a, mn, mx, c in rows:
@@ -807,9 +900,11 @@ def _read_metrics(con: duckdb.DuckDBPyConnection) -> dict[date, dict[str, Metric
     return out
 
 
-def _read_metrics_or_empty(con: duckdb.DuckDBPyConnection) -> dict[date, dict[str, MetricDay]]:
+def _read_metrics_or_empty(
+    con: duckdb.DuckDBPyConnection, table: str = "daily_metrics"
+) -> dict[date, dict[str, MetricDay]]:
     try:
-        return _read_metrics(con)
+        return _read_metrics(con, table)
     except duckdb.CatalogException:  # never built
         return {}
 
@@ -849,8 +944,12 @@ def _stat_detail(r: StatDayResult) -> str:
     )
 
 
+_NOT_DAY_TABLES = ("game_meta", "game_daily_metrics")
+"""Tables `_rows` does not fill (written separately by `_write`)."""
+
+
 def _rows(ev: Evaluation, buff_kinds: Mapping[str, str]) -> dict[str, list[tuple[Any, ...]]]:
-    rows: dict[str, list[tuple[Any, ...]]] = {t: [] for t in _TABLES if t != "game_meta"}
+    rows: dict[str, list[tuple[Any, ...]]] = {t: [] for t in _TABLES if t not in _NOT_DAY_TABLES}
     for day in ev.days:
         _day_rows(day, rows, buff_kinds)
     rows["game_achievements"] = [
