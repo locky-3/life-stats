@@ -266,3 +266,27 @@ async def test_install_day_short_night_survives_the_next_scheduled_pull(day: int
     [original] = [event for event in first.events if event.source_event_id == last_night.source_event_id]
     assert last_night == original
     assert last_night in later.events
+
+
+async def test_install_day_short_night_lasts_all_day_and_reverts_to_the_seed_after_midnight() -> None:
+    zone = ZoneInfo("Europe/Warsaw")
+    installed = datetime(2026, 10, 1, 10, tzinfo=zone)
+    connector = CONNECTOR(ConnectorSettings({}, timezone=zone.key))
+    with time_machine.travel(installed, tick=False) as clock:
+        result = await connector.pull(None, {})
+        [short] = [event for event in result.events if event.source_event_id == "2026-10-01:sleep"]
+        assert short.value < 360
+        since = installed
+        for later in (installed + timedelta(minutes=15), datetime(2026, 10, 1, 23, 50, tzinfo=zone)):
+            clock.move_to(later)
+            result = await connector.pull(since, result.state)
+            since = later
+            assert short in result.events
+        clock.move_to(datetime(2026, 10, 2, 0, 5, tzinfo=zone))
+        after_midnight = await connector.pull(since, result.state)
+        fresh = await connector.pull(None, {})
+    assert "install_sleep_end" not in after_midnight.state
+    [restored] = [event for event in after_midnight.events if event.source_event_id == "2026-10-01:sleep"]
+    [seeded] = [event for event in fresh.events if event.source_event_id == "2026-10-01:sleep"]
+    assert restored == seeded
+    assert restored.value >= 360
