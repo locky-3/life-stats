@@ -13,11 +13,12 @@ import {
   YAxis,
 } from "recharts";
 import { useCharacter, useDailyMetrics, useHistory, useMetricKinds } from "../api/hooks";
-import type { Buff, DailyMetric, HistoryDay, StatValue } from "../api/types";
+import type { DailyMetric, HistoryDay, StatValue } from "../api/types";
 import { HistoryIcon } from "../components/Icons";
 import { Panel } from "../components/Panel";
 import { EmptyState, ErrorPanel, LoadingPanel } from "../components/QueryState";
 import { addDays, formatCompact, formatDay, formatMetric, formatNumber, humanizeKind } from "../lib/format";
+import { effectRows } from "../lib/effects";
 import { localToday } from "../lib/today";
 import { useReducedMotion } from "../lib/useReducedMotion";
 
@@ -109,50 +110,53 @@ function StatsChart({ days, stats }: { days: HistoryDay[]; stats: StatValue[] })
   );
 }
 
-function EffectsTimeline({
-  days,
-  known,
-}: {
-  days: HistoryDay[];
-  known: Map<string, Pick<Buff, "name" | "kind">>;
-}) {
-  const ids = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const d of days) for (const b of d.buffs) counts.set(b, (counts.get(b) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
-  }, [days]);
-  if (ids.length === 0) return <EmptyState title="No buffs or debuffs in this range" />;
+const EFFECT_TONE = { buff: "var(--color-buff)", debuff: "var(--color-debuff)" } as const;
+
+function EffectsTimeline({ days, names }: { days: HistoryDay[]; names: Map<string, string> }) {
+  const rows = useMemo(() => effectRows(days), [days]);
+  if (rows.length === 0) return <EmptyState title="No buffs or debuffs in this range" />;
   return (
     <div className="space-y-1.5" data-testid="effects-timeline">
-      {ids.map((id) => {
-        const info = known.get(id);
-        const tone =
-          info?.kind === "debuff"
-            ? "var(--color-debuff)"
-            : info?.kind === "buff"
-              ? "var(--color-buff)"
-              : "var(--color-gold)";
-        const active = days.filter((d) => d.buffs.includes(id)).length;
+      {rows.map(({ id, count, kind }) => {
+        const name = names.get(id) ?? humanizeKind(id);
+        const label = kind === "debuff" ? "Debuff" : kind === "buff" ? "Buff" : "Effect";
         return (
-          <div key={id} className="flex items-center gap-3">
-            <span className="w-32 shrink-0 truncate text-xs text-ink-soft sm:w-40" title={id}>
-              {info?.name ?? humanizeKind(id)}
+          <div key={id} className="flex items-center gap-3" data-testid={`effect-row-${id}`} data-kind={kind}>
+            <span
+              className="w-32 shrink-0 truncate text-xs text-ink-soft sm:w-40"
+              title={`${label}: ${name}`}
+            >
+              <span
+                aria-hidden="true"
+                className={kind === "debuff" ? "text-debuff" : kind === "buff" ? "text-buff" : "text-muted"}
+              >
+                {kind === "debuff" ? "▼ " : kind === "buff" ? "▲ " : "• "}
+              </span>
+              {name}
             </span>
             <div
-              className="flex h-4 flex-1 gap-px overflow-hidden rounded bg-night"
+              className="flex h-4 min-w-0 flex-1 gap-px overflow-hidden rounded bg-night"
               role="img"
-              aria-label={`${info?.name ?? id}: active on ${active} of ${days.length} days`}
+              aria-label={`${label} ${name}: active on ${count} of ${days.length} days`}
             >
-              {days.map((d) => (
-                <span
-                  key={d.day}
-                  className="h-full flex-1"
-                  style={{ background: d.buffs.includes(id) ? tone : "transparent", opacity: 0.85 }}
-                  title={d.buffs.includes(id) ? `${formatDay(d.day)}: ${info?.name ?? id}` : undefined}
-                />
-              ))}
+              {days.map((d) => {
+                const on = d.buffs.includes(id);
+                const dayKind = on ? (d.buff_kinds?.[id] ?? kind) : null;
+                return (
+                  <span
+                    key={d.day}
+                    className="h-full flex-1"
+                    data-kind={dayKind ?? undefined}
+                    style={{
+                      background: dayKind ? EFFECT_TONE[dayKind] : on ? "var(--color-muted)" : "transparent",
+                      opacity: 0.85,
+                    }}
+                    title={on ? `${formatDay(d.day)}: ${name}` : undefined}
+                  />
+                );
+              })}
             </div>
-            <span className="w-10 shrink-0 text-right font-mono text-xs text-muted">{active}d</span>
+            <span className="w-10 shrink-0 text-right font-mono text-xs text-muted">{count}d</span>
           </div>
         );
       })}
@@ -329,11 +333,10 @@ export default function HistoryPage() {
   const end = character.data?.as_of ?? localToday();
   const start = addDays(end, -(range - 1));
   const history = useHistory(start, end);
-  const known = useMemo(() => {
-    const m = new Map<string, Pick<Buff, "name" | "kind">>();
-    for (const b of character.data?.active_buffs ?? []) m.set(b.id, b);
-    return m;
-  }, [character.data]);
+  const names = useMemo(
+    () => new Map((character.data?.active_buffs ?? []).map((b) => [b.id, b.name])),
+    [character.data],
+  );
   const days = history.data ?? [];
   const stats = character.data?.stats ?? [];
 
@@ -364,7 +367,7 @@ export default function HistoryPage() {
             <h3 className="mt-5 mb-2 text-xs font-semibold tracking-[0.14em] text-gold uppercase">
               Buff & debuff days
             </h3>
-            <EffectsTimeline days={days} known={known} />
+            <EffectsTimeline days={days} names={names} />
           </>
         )}
       </Panel>

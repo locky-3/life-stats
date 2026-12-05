@@ -824,6 +824,8 @@ export function historyView(world: MockWorld, start: string, end: string): Histo
       xp_gained: d.xpGained,
       stats: { ...d.value },
       buffs: d.buffs.map((b) => b.id),
+      // Decision 0006: the kind of every id in `buffs`.
+      buff_kinds: Object.fromEntries(d.buffs.map((b) => [b.id, b.kind])),
     }));
 }
 

@@ -94,10 +94,12 @@ export function StatBreakdownPage() {
   const days = history.data ?? [];
   const series = days.map((d) => d.stats[b.stat_id] ?? null);
   // Shade the days on which any of today's modifiers for this stat was also active.
-  const kindOf = (id: string) => character.data?.active_buffs.find((x) => x.id === id)?.kind ?? "buff";
+  // The kind comes from that day's `buff_kinds` (decision 0006), else from the modifier itself.
   const marks = days.flatMap((d, i) => {
     const hit = b.modifiers.find((m) => d.buffs.includes(m.buff_id));
-    return hit ? [{ index: i, tone: kindOf(hit.buff_id) }] : [];
+    if (!hit) return [];
+    const tone = d.buff_kinds?.[hit.buff_id] ?? (hit.multiplier < 1 ? "debuff" : "buff");
+    return [{ index: i, tone }];
   });
 
   return (

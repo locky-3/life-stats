@@ -23,6 +23,43 @@ describe("History (/history)", () => {
     );
   });
 
+  it("colours effect days from HistoryDay.buff_kinds (decision 0006)", async () => {
+    const day = (d: string, buffs: string[], kinds: Record<string, "buff" | "debuff">) => ({
+      day: d,
+      level: 5,
+      total_xp: 1000,
+      xp_gained: 50,
+      stats: { STR: 50, VIT: 50, INT: 50, FOCUS: 50, ENV: 50 },
+      buffs,
+      buff_kinds: kinds,
+    });
+    server.use(
+      http.get("*/api/v1/history", () =>
+        HttpResponse.json([
+          day("2026-12-03", ["old_curse"], { old_curse: "debuff" }),
+          day("2026-12-04", ["old_curse", "lucky_streak"], { old_curse: "debuff", lucky_streak: "buff" }),
+          day("2026-12-05", [], {}),
+        ]),
+      ),
+    );
+    renderRoute("/history");
+    const timeline = await screen.findByTestId("effects-timeline");
+    // Neither effect is active today, so the kind can only come from buff_kinds.
+    const curse = within(timeline).getByTestId("effect-row-old_curse");
+    expect(curse).toHaveAttribute("data-kind", "debuff");
+    expect(within(curse).getByRole("img")).toHaveAccessibleName("Debuff Old curse: active on 2 of 3 days");
+    const cells = within(curse).getByRole("img").querySelectorAll("span");
+    expect([...cells].map((c) => c.dataset.kind ?? null)).toEqual(["debuff", "debuff", null]);
+    expect((cells[0] as HTMLElement).style.background).toBe("var(--color-debuff)");
+    const luck = within(timeline).getByTestId("effect-row-lucky_streak");
+    expect(luck).toHaveAttribute("data-kind", "buff");
+    const luckCell = within(luck).getByRole("img").querySelector<HTMLElement>("span[data-kind=buff]");
+    expect(luckCell?.style.background).toBe("var(--color-buff)");
+    // Buffs are listed before debuffs.
+    const rows = within(timeline).getAllByTestId(/^effect-row-/);
+    expect(rows.map((r) => r.dataset.testid)).toEqual(["effect-row-lucky_streak", "effect-row-old_curse"]);
+  });
+
   it("requests a different range when the range picker changes", async () => {
     const seen: Array<{ start: string | null; end: string | null }> = [];
     server.events.on("request:start", ({ request }) => {

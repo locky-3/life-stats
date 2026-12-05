@@ -57,6 +57,10 @@ describe("mock fixtures", () => {
     const h: HistoryDay[] = historyView(world, "2026-11-06", "2026-12-05");
     expect(h).toHaveLength(30);
     expect(h.at(-1)!.total_xp).toBeGreaterThan(h[0]!.total_xp);
+    // Decision 0006: buff_kinds covers exactly the ids in buffs, and both kinds occur.
+    for (const d of h) expect(Object.keys(d.buff_kinds).sort()).toEqual([...d.buffs].sort());
+    const kinds = new Set(h.flatMap((d) => Object.values(d.buff_kinds)));
+    expect(kinds).toEqual(new Set(["buff", "debuff"]));
     const m = dailyMetricsView(world, ["steps"], "2026-11-06", "2026-12-05");
     expect(m.every((r) => r.kind === "steps" && r.unit === "count")).toBe(true);
     const q: Quest[] = questsView(world);
