@@ -1,0 +1,82 @@
+# Statquest: `docker compose up` -> http://localhost:8080
+#
+# * Without a .env file the app starts in demo mode (90 days of generated data).
+# * Copy .env.example to .env and fill in the connectors you use (see README "Bring your own keys").
+# * The UI/API has no login, so it is bound to 127.0.0.1 only. Read docs/security.md before exposing it.
+# * Optional MQTT broker for the `mqtt` connector: `docker compose --profile mqtt up`.
+
+name: statquest
+
+services:
+  statquest:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: statquest:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    # Container-specific settings win over .env, so a copied .env.example cannot break the container.
+    environment:
+      STATQUEST_HOST: 0.0.0.0
+      STATQUEST_PORT: "8080"
+      STATQUEST_DATA_DIR: /data
+      STATQUEST_STATIC_DIR: /app/static
+      STATQUEST_DEFAULT_RULES_PATH: /app/config/rules.yaml
+    volumes:
+      - statquest-data:/data
+    restart: unless-stopped
+    # Hardening: nothing in the image needs root, extra capabilities or a writable root filesystem.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=4)"
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 2s
+      retries: 5
+
+  # MQTT broker for indoor sensors (CO2, temperature, humidity). Only started with `--profile mqtt`.
+  # Point the connector at it with STATQUEST_MQTT_HOST=mosquitto in .env.
+  #
+  # AUTH CAVEAT: this minimal config allows ANONYMOUS clients. That is acceptable only because the
+  # broker port is bound to 127.0.0.1 and the container network is private. To let ESP32/ESPHome
+  # devices on your LAN publish, you must expose port 1883 beyond localhost: do that only after
+  # switching to `allow_anonymous false` with a password_file (and ideally TLS on 8883).
+  # See docs/connectors/mqtt.md and docs/security.md.
+  mosquitto:
+    image: eclipse-mosquitto:2.0.22
+    profiles: [mqtt]
+    ports:
+      - "127.0.0.1:1883:1883"
+    configs:
+      - source: mosquitto_conf
+        target: /mosquitto/config/mosquitto.conf
+    volumes:
+      - mosquitto-data:/mosquitto/data
+    restart: unless-stopped
+
+configs:
+  mosquitto_conf:
+    content: |
+      # Minimal Mosquitto config for Statquest (see the AUTH CAVEAT in docker-compose.yml).
+      listener 1883
+      allow_anonymous true
+      persistence true
+      persistence_location /mosquitto/data/
+      log_dest stdout
+
+volumes:
+  statquest-data:
+  mosquitto-data:
