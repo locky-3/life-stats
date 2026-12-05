@@ -53,6 +53,12 @@ struct ProfileCard: View {
 
     var body: some View {
         Panel {
+            if let notice = profile.incompleteNotice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("profile-partial")
+            }
             HStack(spacing: 14) {
                 Group {
                     if let avatar {
@@ -81,9 +87,8 @@ struct ProfileCard: View {
                 }
             }
             Divider()
-            if profile.days.isEmpty {
-                Text("The contribution calendar is not available for this account or token.")
-                    .font(.callout).foregroundStyle(.secondary)
+            if let note = profile.calendarNote {
+                Text(note).font(.callout).foregroundStyle(.secondary)
             } else {
                 ContributionCalendar(days: profile.days)
             }
@@ -117,6 +122,7 @@ struct ContributionCalendar: View {
     var body: some View {
         let weeks = Self.weeks(days)
         let peak = max(days.map(\.count).max() ?? 1, 1)
+        let total = Profile(login: "", name: nil, avatarId: nil, repositories: [], totalContributions: nil, days: days).calendarTotal
         VStack(alignment: .leading, spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 3) {
@@ -139,11 +145,11 @@ struct ContributionCalendar: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Contribution calendar, \(days.reduce(0) { $0 + $1.count }) contributions")
+        .accessibilityLabel("Contribution calendar, \(total) contributions")
     }
 
     @ViewBuilder private func cell(_ day: Profile.Day?, peak: Int) -> some View {
-        let level = day.map { $0.count == 0 ? 0 : min(4, 1 + ($0.count - 1) * 4 / peak) } ?? -1
+        let level = day.map { Profile.level(count: $0.count, peak: peak) } ?? -1
         RoundedRectangle(cornerRadius: 2)
             .fill(level < 0 ? Color.clear : Self.color(level: level))
             .frame(width: 11, height: 11)
@@ -191,6 +197,7 @@ struct SourcePageHeader: View {
             Spacer()
             if source.isPullable { SyncButton(model: model, source: source) }
         }
+        if model.snapshot.isStoredHistoryOnly(source) { StoredHistoryNote(source: source) }
         if let note = model.syncNotes[source] { SyncNoteView(note: note, zone: model.snapshot.timeZone) }
     }
 }
@@ -202,7 +209,7 @@ struct SyncButton: View {
     var body: some View {
         let syncing = model.syncing.contains(source)
         Button {
-            Task { await model.sync(source) }
+            model.sync(source)
         } label: {
             if syncing {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Syncing…") }
@@ -216,7 +223,7 @@ struct SyncButton: View {
     }
 
     private var canSync: Bool {
-        model.snapshot.health != nil && model.snapshot.connectors[source.rawValue]?.enabled == true
+        model.snapshot.canSync(source)
     }
 }
 
@@ -232,6 +239,21 @@ struct SyncNoteView: View {
                 .font(.callout).foregroundStyle(.secondary)
         case .failed(let message):
             StateMessage(title: "Sync failed", message: message, symbol: "exclamationmark.triangle")
+        case .unconfirmed(let message):
+            Label(message, systemImage: "clock.arrow.circlepath")
+                .font(.callout).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Shown when a source's history is stored on the server but its connector is not enabled.
+struct StoredHistoryNote: View {
+    let source: Source
+
+    var body: some View {
+        Label("Showing stored \(source.title) history. The connector is not enabled on the server, so nothing new is imported.",
+              systemImage: "archivebox")
+            .font(.callout)
+            .foregroundStyle(.secondary)
     }
 }

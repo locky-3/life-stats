@@ -165,6 +165,9 @@ public struct Profile: Decodable, Equatable, Sendable {
     public let repositories: [Repository]
     public let totalContributions: Int?
     public let days: [Day]
+    /// GitHub reported GraphQL errors next to a usable profile (CONTRACTS.md §11, required).
+    /// The other fields hold whatever GitHub did return.
+    public let partial: Bool
 
     public struct Repository: Decodable, Identifiable, Equatable, Sendable {
         public let name: String
@@ -190,7 +193,7 @@ public struct Profile: Decodable, Equatable, Sendable {
 
     public init(
         login: String, name: String?, avatarId: Int?, repositories: [Repository],
-        totalContributions: Int?, days: [Day]
+        totalContributions: Int?, days: [Day], partial: Bool = false
     ) {
         self.login = login
         self.name = name
@@ -198,6 +201,38 @@ public struct Profile: Decodable, Equatable, Sendable {
         self.repositories = repositories
         self.totalContributions = totalContributions
         self.days = days
+        self.partial = partial
+    }
+
+    /// Shown above the card when `partial` is set, while the available fields stay visible.
+    public static let incompleteMessage =
+        "GitHub returned incomplete data. The fields it did return are shown; missing ones may appear after the next reload."
+
+    public var incompleteNotice: String? { partial ? Self.incompleteMessage : nil }
+
+    /// Explains an empty contribution calendar.
+    public var calendarNote: String? {
+        guard days.isEmpty else { return nil }
+        return partial
+            ? "GitHub did not return the contribution calendar this time."
+            : "The contribution calendar is not available for this account or token."
+    }
+
+    /// Sum of the calendar, saturating instead of overflowing on anomalous counts.
+    public var calendarTotal: Int {
+        days.reduce(0) { total, day in
+            let (sum, overflow) = total.addingReportingOverflow(max(day.count, 0))
+            return overflow ? Int.max : sum
+        }
+    }
+
+    /// Shade 0...4 of a calendar cell relative to the busiest day, computed in floating point so
+    /// huge counts never overflow.
+    public static func level(count: Int, peak: Int) -> Int {
+        guard count > 0 else { return 0 }
+        let ratio = Double(count - 1) / Double(max(peak, 1))
+        guard ratio.isFinite else { return 4 }
+        return min(4, 1 + Int(min(ratio * 4, 4)))
     }
 
     /// Fixed demonstration profile shown only in demo mode when GitHub is not enabled.
@@ -238,6 +273,20 @@ public struct SyncRun: Decodable, Identifiable, Equatable, Sendable {
     public let status: String
     public let eventsIngested: Int
     public let error: String?
+
+    public init(
+        id: Int, connectorId: String, trigger: String = "manual", startedAt: Date, finishedAt: Date? = nil,
+        status: String, eventsIngested: Int = 0, error: String? = nil
+    ) {
+        self.id = id
+        self.connectorId = connectorId
+        self.trigger = trigger
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.status = status
+        self.eventsIngested = eventsIngested
+        self.error = error
+    }
 }
 
 public struct SyncAccepted: Decodable, Sendable {

@@ -102,15 +102,38 @@ public struct Client: Sendable {
     }
 
     /// Starts a manual pull and returns only after the sync history reports the accepted run
-    /// as finished. Throws `syncFailed` for an `error` run and `syncPending` after `attempts` polls.
+    /// as finished. Throws `syncFailed` for an `error` run and `syncPending` when no terminal
+    /// result was seen within `attempts` polls.
     @discardableResult
     public func sync(_ source: Source, interval: Duration = .seconds(2), attempts: Int = 90) async throws -> SyncRun {
+        let runId = try await startSync(source)
+        return try await waitForRun(source, id: runId, interval: interval, attempts: attempts)
+    }
+
+    /// `POST /connectors/{id}/sync`; returns the accepted run id.
+    public func startSync(_ source: Source) async throws -> Int {
         let data = try await send(url("connectors/\(source.rawValue)/sync"), method: "POST")
-        let accepted = try Client.decoder().decode(SyncAccepted.self, from: data)
-        for attempt in 0..<attempts {
+        return try Client.decoder().decode(SyncAccepted.self, from: data).runId
+    }
+
+    /// Polls the sync history until run `id` is terminal. A history read that fails after the
+    /// run was accepted is retried like a running run: it says nothing about the run itself.
+    /// Throws `syncFailed` for an `error` run, `syncPending` when no terminal status was seen,
+    /// and `CancellationError` when the calling task is cancelled.
+    public func waitForRun(
+        _ source: Source, id: Int, interval: Duration = .seconds(2), attempts: Int = 90
+    ) async throws -> SyncRun {
+        for attempt in 0..<max(attempts, 1) {
             if attempt > 0 { try await sleep(interval) }
-            let history = try await runs(source.rawValue)
-            guard let run = history.first(where: { $0.id == accepted.runId }) else { continue }
+            try Task.checkCancellation()
+            let history: [SyncRun]
+            do {
+                history = try await runs(source.rawValue)
+            } catch {
+                try Task.checkCancellation()
+                continue
+            }
+            guard let run = history.first(where: { $0.id == id }) else { continue }
             switch run.status {
             case "ok": return run
             case "error": throw ClientError.syncFailed(run.error)

@@ -38,11 +38,29 @@ has no token. `400`: a value, kind or date is malformed.
 
 - **Aggregates** (`"aggregate": true`) are identified by metric + start + end. Sending the same
   window again **replaces** the value, so a shortcut can run several times a day safely, as long
-  as the window boundaries stay exactly the same.
+  as the window boundaries stay exactly the same instants.
 - **Single samples** (no `aggregate`) are identified by metric + start + end + value. Sending the
   same sample again is ignored; a sample with a different value is a new event.
 - Steps and workouts count on the local day they **start**. Sleep counts on the day it **ends**,
   i.e. the day you wake up.
+- Every recipe filters with *is after* and *is before*. A sample that starts (steps) or ends
+  (sleep) exactly on a window boundary, to the second, is skipped rather than counted in two
+  windows.
+
+## The cutover date (all recipes)
+
+Each shortcut begins with a fixed **Cutover** date. Shortcuts only ever send Health samples that
+start (steps) or end (sleep, workouts) after it, and no window starts before it.
+
+- **You never import an export ZIP:** use a date in the past, e.g. `2000-01-01T00:00:00Z`. The
+  filters then never drop anything.
+- **You import an export ZIP once:** use the minute after the export finished, see
+  [Combining with an export ZIP](#combining-with-an-export-zip-avoid-double-counting).
+
+In Shortcuts: *Text* `2026-12-08T15:43:00+01:00` → *Get Dates from Input* → *Set Variable*
+`Cutover`. Below, "clamp `Window start`" means: *If* `Cutover` *is after* `Window start`, set
+`Window start` to `Cutover`; then, *If* `Window start` *is not before* `Window end`, skip this window
+(send nothing for it).
 
 ## Recipe 1 – steps (daily total)
 
@@ -50,47 +68,63 @@ Automation: *Time of Day*, e.g. 07:00 and 22:00, *Run Immediately*.
 
 1. *Date* → **Current Date**; *Adjust Date* → **Get Start of Day** → `Today`.
    *Adjust Date* → subtract 1 day from `Today` → `Yesterday`; add 1 day → `Tomorrow`.
+   Set `Cutover` as above.
 2. For each window (`Yesterday`–`Today`, then `Today`–`Tomorrow`):
-   - *Find Health Samples* where **Type** is Steps, **Start Date** is between the two dates,
-     **Source** is your Watch (or iPhone).
+   - `Window start` = the first date, `Window end` = the second. Clamp `Window start`.
+   - *Find Health Samples* where **Type** is Steps, **Start Date** *is after* `Window start`,
+     **Start Date** *is before* `Window end`, **Source** is your Watch (or iPhone).
    - *Get Details of Health Sample* → **Value**; *Calculate Statistics* → **Sum**.
-   - *Dictionary*: `type` = `steps`, `value` = the sum (Number), `start` / `end` = the window
-     dates formatted as ISO 8601, `aggregate` = `true` (Boolean).
+   - *Dictionary*: `type` = `steps`, `value` = the sum (Number), `start` = `Window start`,
+     `end` = `Window end` (ISO 8601), `aggregate` = `true` (Boolean).
    - *Add to Variable* `Samples`.
 3. Send `Samples` as described above.
 
-The morning run finalizes yesterday; the evening run updates today. Because both windows are
-fixed day boundaries, every run replaces the earlier value instead of adding to it.
+The morning run finalizes yesterday; the evening run updates today. Because every window has
+fixed boundaries, each run replaces the earlier value instead of adding to it. On the cutover day
+the window is `Cutover`–midnight, and it is the same window on every run that day and the next
+morning.
 
 ## Recipe 2 – sleep (assigned to the wake-up day)
 
 Automation: *Time of Day*, 12:00, *Run Immediately* (after you are up).
 
-Use a **fixed night window**: from 18:00 yesterday to 12:00 today.
+Use **fixed noon-to-noon windows**: the window for today runs from 12:00 yesterday to 12:00 today.
+Consecutive windows touch, so every sleep sample belongs to exactly one window, the one that
+contains its **end time**:
 
-1. `Today` = start of today. `Window start` = `Today` − 6 hours (18:00 yesterday).
-   `Window end` = `Today` + 12 hours (12:00 today).
-2. *Find Health Samples* where **Type** is Sleep Analysis, **End Date** is between `Window start`
-   and `Window end`, **Source** is your Watch, and **Value** is not *In Bed* and not *Awake*
-   (keep *Asleep*, *Core*, *Deep*, *REM*).
+| Sample ends | Counts toward |
+|---|---|
+| 12:00 yesterday – 12:00 today (the night, a morning nap, **and yesterday's afternoon or evening nap**) | today |
+| 12:00 today – 12:00 tomorrow (today's afternoon nap and tonight) | tomorrow |
+
+So an afternoon nap counts toward the **next** day, together with the night that follows it.
+(The export import assigns a nap to the day it ends; Shortcuts assigns whole windows, so the two
+differ only for naps that end between 12:00 and midnight.)
+
+1. `Today` = start of today. `Window start` = `Today` − 12 hours (12:00 yesterday).
+   `Window end` = `Today` + 12 hours (12:00 today). Set `Cutover`; clamp `Window start`.
+2. *Find Health Samples* where **Type** is Sleep Analysis, **End Date** *is after* `Window start`,
+   **End Date** *is before* `Window end`, **Source** is your Watch, and **Value** is not *In Bed*
+   and not *Awake* (keep *Asleep*, *Core*, *Deep*, *REM*).
 3. *Repeat with Each* sample: *Get Details* **Duration**, convert to **minutes**, add to a list;
    then *Calculate Statistics* → **Sum** = minutes asleep.
 4. *Dictionary*: `type` = `sleep`, `value` = minutes asleep, `start` = `Window start`,
    `end` = `Window end` (ISO 8601), `aggregate` = `true`.
 5. Send it.
 
-The window ends today, so the night counts toward **today, the day you woke up**, the same
-rule the server applies to imported sleep. Using the fixed window rather than your actual
-bedtime and wake time keeps the identity stable: running the shortcut again (or after a late
-Watch sync) replaces the night instead of creating a second one. The Mac app therefore shows
-12:00 as the time of the latest sleep measurement. Naps after 12:00 count toward the next
-day's window.
+The window ends at 12:00 today, so the total counts toward **today, the day you woke up**, the
+same rule the server applies to imported sleep. The fixed window keeps the identity stable:
+running the shortcut again (or after a late Watch sync) replaces the total instead of adding a
+second one. The Mac app therefore shows 12:00 as the time of the latest sleep measurement. A
+window that has not ended yet is never sent, because the automation runs at its end; if you run
+the shortcut by hand before 12:00, the next run at 12:00 replaces that partial total.
 
 ## Recipe 3 – workouts (one sample each)
 
 Automation: *Time of Day*, e.g. 21:00, or *When a workout ends* where available.
 
-1. *Find Health Samples* where **Type** is Workouts and **Start Date** is in the last 2 days.
+1. Set `Cutover`. *Find Health Samples* where **Type** is Workouts, **Start Date** is in the last
+   2 days, and **End Date** *is after* `Cutover`.
 2. *Repeat with Each* workout:
    - *Get Details*: **Start Date**, **End Date**, **Duration** (convert to minutes and *Round
      Number* to a whole minute, so a resend produces exactly the same value).
@@ -108,7 +142,7 @@ Example body for all three:
 {
   "samples": [
     {"type": "steps", "value": 8412, "start": "2026-12-04T00:00:00+01:00", "end": "2026-12-05T00:00:00+01:00", "aggregate": true},
-    {"type": "sleep", "value": 431, "start": "2026-12-04T18:00:00+01:00", "end": "2026-12-05T12:00:00+01:00", "aggregate": true},
+    {"type": "sleep", "value": 431, "start": "2026-12-04T12:00:00+01:00", "end": "2026-12-05T12:00:00+01:00", "aggregate": true},
     {"type": "workout", "value": 46, "start": "2026-12-05T17:16:00+01:00", "end": "2026-12-05T18:02:00+01:00"}
   ]
 }
@@ -117,19 +151,52 @@ Example body for all three:
 ## Combining with an export ZIP (avoid double counting)
 
 The export import and Shortcuts use different identities for the same activity: the export
-stores hourly step buckets and detected sleep sessions, Shortcuts stores your daily windows.
-If both cover the same day, the server keeps **both** and the day is counted twice. Treat them
-as two halves of a timeline that must not overlap:
+stores hourly step buckets, detected sleep sessions and individual workouts; Shortcuts stores
+your windows. If both contain the same sample, the server keeps **both** and it is counted twice.
+The cutover keeps the two strictly apart:
 
-1. Pick a cutover day, e.g. today.
-2. Export Health data **before** turning on the automations and import it once
-   (`/api/v1/connectors/apple_health/import` or the web UI). It covers history up to the export.
-3. Start the automations so their first window begins **after** the export: steps from the next
-   full day, sleep from the next morning, workouts that started after the export.
-4. Do not import a newer full export afterwards; it would overlap the Shortcuts days. If you
-   need to start over, stop the server, remove the database in `STATQUEST_DATA_DIR`, import the
-   new export and restart the automations from that point. (The API deletes only manual
-   entries, so overlapping Apple Health events cannot be removed one by one.)
+1. Let the Watch sync (open the Activity app on the iPhone), then export: Health app → profile →
+   *Export All Health Data*.
+2. When the export has **finished** (the share sheet appears), note the time and round it **up**
+   to the next full minute. That is your `Cutover`, e.g. `2026-12-08T15:43:00+01:00`.
+3. Import the ZIP once (`/api/v1/connectors/apple_health/import` or the web UI).
+4. Put the same `Cutover` into all three shortcuts, then turn the automations on (any day, also
+   later; the filters, not the start date of the automations, decide what is sent).
+
+Health saves a sample when it **ends**, so the export cannot contain anything that ends after
+`Cutover`, and the shortcuts send only samples that end after it. Per metric:
+
+| Metric | From the export | From Shortcuts | At the seam |
+|---|---|---|---|
+| Steps | samples recorded before the export | samples that **start** after `Cutover`; on the cutover day the window is `Cutover`–midnight | a step sample that was still open at the cutover minute is in neither (a few steps) |
+| Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window starts at `Cutover` | a night in progress is split between the export and the first window, never doubled |
+| Workouts | workouts saved before the export | workouts that **end** after `Cutover` | a workout running during the export comes only from Shortcuts |
+
+Anything that reaches the iPhone late (a Watch sync after the export, a workout entered by hand
+for an earlier date) and ends before `Cutover` is in neither source. Nothing is counted twice.
+
+Do not import a newer full export afterwards: it contains the Shortcuts period again. Back up the
+`statquest-data` volume before any import, so a mistaken import can be undone by restoring it
+(restoring also rolls back everything recorded after the backup).
+
+### If a day was counted twice anyway
+
+**The API cannot remove Apple Health events today.** Only `manual` entries can be deleted, an
+import cannot be limited to a date range, and imported rows cannot be edited. Do **not** delete
+the database to start over: it also holds your manual entries and every other connector's history
+and sync state, and re-importing the export does not bring those back.
+
+What you can do without losing other data:
+
+- **Steps and sleep sent by Shortcuts** (aggregates): send the **same window** again with
+  `"value": 0`. Because the window identity matches, the server replaces the Shortcuts total with
+  0 and the export's data for that day remains. This is reversible: sending the real value for the
+  same window restores it. Use exactly the same instants as the original (the offset may be
+  written differently; the instant must match).
+- **Workouts sent by Shortcuts** and **anything from the export** cannot be neutralized: a workout
+  with a different value is a new event, and export rows cannot be addressed. They stay counted
+  twice until the server offers a range delete; this is requested in
+  `.agents/proposals/macos-app-api.md`.
 
 ## Checking it works
 

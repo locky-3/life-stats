@@ -66,6 +66,11 @@ public struct DayRange: Equatable, Sendable {
 public struct SeriesPoint: Identifiable, Equatable, Sendable {
     public let day: String
     public let value: Double
+
+    public init(day: String, value: Double) {
+        self.day = day
+        self.value = value
+    }
     public var id: String { day }
     public var date: Date { ISODay.date(day) ?? .distantPast }
 }
@@ -82,8 +87,9 @@ public struct Trend: Equatable, Sendable {
 
     /// Relative change, or nil when there is nothing to compare with.
     public var change: Double? {
-        guard previous > 0 else { return nil }
-        return (recent - previous) / previous
+        guard previous > 0, previous.isFinite, recent.isFinite else { return nil }
+        let change = (recent - previous) / previous
+        return change.isFinite ? change : nil
     }
 }
 
@@ -92,7 +98,11 @@ extension Array where Element == Metric {
     public func series(_ kind: String, over range: DayRange) -> [SeriesPoint] {
         var sums: [String: Double] = [:]
         for metric in self where metric.kind == kind { sums[metric.day, default: 0] += metric.sum }
-        return range.days.map { SeriesPoint(day: $0, value: sums[$0] ?? 0) }
+        // Adding two huge sums can overflow to infinity; keep every point finite.
+        return range.days.map { day in
+            let value = sums[day] ?? 0
+            return SeriesPoint(day: day, value: value.isFinite ? value : (value > 0 ? .greatestFiniteMagnitude : 0))
+        }
     }
 
     /// Mean daily value of the last `window` days vs. the `window` days before, using only
@@ -102,9 +112,19 @@ extension Array where Element == Metric {
         let recent = points.suffix(window)
         let previous = points.dropLast(window).suffix(window)
         func mean(_ slice: ArraySlice<SeriesPoint>) -> Double {
-            slice.isEmpty ? 0 : slice.reduce(0) { $0 + $1.value } / Double(slice.count)
+            // Divide first so that a week of huge values cannot overflow the sum.
+            slice.isEmpty ? 0 : slice.reduce(0) { $0 + $1.value / Double(slice.count) }
         }
         return Trend(recent: mean(recent), previous: mean(previous))
+    }
+
+    /// Number of events of `kind` on `days`, saturating instead of overflowing.
+    public func count(_ kind: String, days: Set<String>) -> Int {
+        reduce(0) { total, metric in
+            guard metric.kind == kind, days.contains(metric.day) else { return total }
+            let (sum, overflow) = total.addingReportingOverflow(Swift.max(metric.count, 0))
+            return overflow ? Int.max : sum
+        }
     }
 
     /// Most recent day that has data for `kind`.

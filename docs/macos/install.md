@@ -36,8 +36,11 @@ Then open Statquest from Finder or Launchpad. The sidebar footer shows the conne
 app reloads on launch, every five minutes, and on ⌘R.
 
 Without a `.env` the server runs in **demo mode** and every page shows synthetic data with an
-orange *Demo data* badge. Demo data never replaces a configured account: as soon as GitHub or
-Spotify is enabled, or Apple Health receives data, that page shows your own data.
+orange *Demo data* badge. Demo data never replaces your own data: as soon as GitHub or
+Spotify is enabled, or the server holds events of that source (also after you left it out of
+`STATQUEST_CONNECTORS` or forced `STATQUEST_DEMO=true`), or Apple Health receives data, that page
+shows your own data. The synthetic GitHub profile appears only when GitHub has neither settings
+nor stored activity.
 
 ## Connect sources
 
@@ -52,7 +55,10 @@ Credentials go into the server's `.env`, never into the app. Restart the server 
 
 **Settings → Data sources** shows each connector's state, last sync and last error. *Sync now*
 (GitHub, Spotify) asks the server for an import, waits until the sync history reports that run
-as finished, and only then reloads, so the numbers you see include the new data.
+as finished (or failed), and only then reloads, so the numbers you see include the new data. If
+the run has not finished after about three minutes, or the history cannot be read, the app says
+the result is not confirmed yet and does not reload; reload later with ⌘R. Changing the server
+address cancels running syncs and discards their results.
 
 ## What the states mean
 
@@ -62,6 +68,8 @@ as finished, and only then reloads, so the numbers you see include the new data.
 | *Demo data* badge | Demo mode, and this source has no data of its own. | Configure the source on the server. |
 | *… is not connected* | The connector is disabled or its settings are missing (HTTP 404/409). | Add the settings listed above and restart the server. |
 | *No data yet* | Connected, nothing imported or pushed yet. | *Sync now*, or wait for the next scheduled import / phone automation. |
+| *Showing stored … history* | The server holds this source's events, but its connector is not enabled, so nothing new is imported and *Sync now* is off. | Enable the connector (settings and `STATQUEST_CONNECTORS`) if you want new data. |
+| *GitHub returned incomplete data* | GitHub answered the profile request with errors (`partial: true`). The fields it returned are shown. | Usually temporary; reload later. Check the token's scopes if it persists. |
 | *Could not load …* | The server or an upstream service failed (e.g. GitHub returned an error). The message comes from the server. | Check Settings → Data sources and the server log. |
 
 The GitHub profile and the activity import are separate: if the GitHub API refuses the profile

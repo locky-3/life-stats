@@ -1,32 +1,33 @@
 # Proposal (macos-app): API follow-ups for the native client
 
-Status: proposal. The macOS client works against the current WIP backend (desktop reads at
-7fec373) without any of these; each item removes a limitation the client documents.
+Status: proposal (item 1 done, item 2 open after macos-app review round 1). The macOS client works
+against the merged backend without these; each open item removes a limitation the client documents.
 
-## 1. Document the desktop reads in CONTRACTS.md §4 (owned by feat/macos-backend)
+## 1. Document the desktop reads — done
 
-The client relies on these exact shapes, read from `backend/statquest/api/{data,game,schemas}.py`:
+CONTRACTS.md §11 (merged from `integration`) now specifies `/metrics/daily?source=`, the GitHub
+profile (including the required `partial` flag) and the avatar proxy. The client decodes
+`partial` and keeps relying on 404/409 = unconfigured and 502 = upstream failure.
 
-| Method & path | Response | Errors the client maps |
-|---|---|---|
-| GET `/connectors/github/profile` | `GitHubProfile {login, name?, avatar_id?, repositories[{name, private}], total_contributions?, days[{day, count}]}` | 404 unknown connector and 409 (disabled / missing username or token) → "not connected"; 502 (GitHub refused or unavailable) → "could not load" |
-| GET `/connectors/github/avatar/{id}` | image bytes (png/jpeg/webp/gif ≤ 256 KiB), `Cache-Control: private, max-age=3600` | any non-2xx → placeholder |
-| GET `/metrics/daily?source=<connector id>` | `list[DailyMetric]` over raw events of that source, local day in `STATQUEST_TIMEZONE`, `end`-anchored kinds by `end_ts` | 422 invalid id |
-
-Please keep 404/409 = unconfigured and 502 = upstream failure stable; the client's state
-mapping (`Failure` in `macos/Sources/StatquestKit/States.swift`) and its checks depend on it.
-
-## 2. Overlap between Apple Health export import and Shortcuts pushes
+## 2. Removing overlapping Apple Health data (needed; no workaround in the current API)
 
 Export imports use hourly / session identities, Shortcuts aggregates use window identities, so a
-day covered by both is counted twice, and only `manual` events can be deleted through the API.
-`docs/macos/apple-health-shortcuts.md` tells users to keep the two periods disjoint and to reset
-the database to start over. Options, in order of preference:
+sample present in both is counted twice. `docs/macos/apple-health-shortcuts.md` now prevents
+this with an explicit `Cutover` filter in every recipe. Once overlap has happened anyway, the
+current API offers only a partial fix: a Shortcuts **aggregate** (steps, sleep) can be neutralized
+by resending its window with value 0. Shortcuts **workouts** (identity includes the value) and
+**export rows** cannot be removed or edited at all, because only `manual` events are deletable.
+The guide says so plainly and no longer suggests deleting the database (which would also lose
+manual entries and other connectors' history and sync state).
 
-- `POST /connectors/apple_health/import?until=YYYY-MM-DD` (and/or `since=`) to import only part
-  of an export, so a newer export can fill history without touching Shortcuts days.
-- Or `DELETE /connectors/apple_health/events?start=&end=` (local days) to clear a range before
-  re-importing.
+Requested, in order of preference:
+
+- `DELETE /connectors/apple_health/events?start=&end=[&kinds=]` (local days, inclusive), token- or
+  loopback-protected like other writes, followed by the usual debounced recompute. This makes
+  any overlap recoverable without touching other sources.
+- `POST /connectors/apple_health/import?until=<ISO timestamp>` (and/or `since=`) to import only
+  the part of an export before a cutover, so a newer export can fill history next to the
+  Shortcuts period.
 
 ## 3. Optional: latest event per source/kind
 

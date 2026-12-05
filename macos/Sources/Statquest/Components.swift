@@ -200,10 +200,12 @@ struct DailyChart: View {
     var height: CGFloat = 160
 
     var body: some View {
+        let values = points.map(\.value)
         Chart(points) { point in
             BarMark(
                 x: .value("Day", point.date, unit: .day),
-                y: .value(KindFormat.title(kind), point.value)
+                // Anomalous values are capped so the scale stays finite.
+                y: .value(KindFormat.title(kind), Quantity.plottable(point.value))
             )
             .foregroundStyle(KindFormat.color(kind).gradient)
             .clipShape(.rect(cornerRadius: 2))
@@ -214,6 +216,7 @@ struct DailyChart: View {
                 AxisValueLabel(format: .dateTime.day().month(.abbreviated))
             }
         }
+        .chartYScale(domain: Quantity.lowerBound(values)...Quantity.upperBound(values))
         .chartYAxis {
             AxisMarks(position: .leading, values: ticks) { value in
                 AxisGridLine()
@@ -230,9 +233,9 @@ struct DailyChart: View {
 
     /// Durations get whole-hour (or half-hour) ticks; counts use automatic ticks.
     private var ticks: AxisMarkValues {
-        guard KindFormat.isDuration(kind) else { return .automatic(desiredCount: 4) }
-        let peak = max(points.map(\.value).max() ?? 0, 1)
-        let step = [15.0, 30, 60, 120, 180, 240, 360, 480].first { peak / $0 <= 4 } ?? 720
+        guard KindFormat.isDuration(kind),
+              let step = Quantity.durationTickStep(peak: Quantity.upperBound(points.map(\.value)))
+        else { return .automatic(desiredCount: 4) }
         return .stride(by: step)
     }
 }
@@ -291,24 +294,14 @@ enum KindFormat {
     static func isDuration(_ kind: String) -> Bool { ["sleep", "workout", "music_listen"].contains(kind) }
 
     static func value(_ amount: Double, kind: String) -> String {
-        guard isDuration(kind) else { return amount.formatted(.number.precision(.fractionLength(0))) }
-        return minutes(amount)
+        isDuration(kind) ? Quantity.minutes(amount) : Quantity.count(amount)
     }
 
-    static func minutes(_ amount: Double) -> String {
-        let total = Int(amount.rounded())
-        let hours = total / 60, minutes = total % 60
-        if hours == 0 { return "\(minutes) min" }
-        return minutes == 0 ? "\(hours) h" : "\(hours) h \(minutes) min"
-    }
+    static func minutes(_ amount: Double) -> String { Quantity.minutes(amount) }
 
     static func axis(_ amount: Double, kind: String) -> String {
-        if isDuration(kind) {
-            if amount == 0 { return "0" }
-            return amount >= 60
-                ? "\((amount / 60).formatted(.number.precision(.fractionLength(0...1)))) h" : "\(Int(amount)) min"
-        }
-        return amount.formatted(.number.notation(.compactName))
+        if isDuration(kind) { return Quantity.durationAxis(amount) }
+        return amount.isFinite ? amount.formatted(.number.notation(.compactName)) : ""
     }
 
     static func color(_ kind: String) -> Color {

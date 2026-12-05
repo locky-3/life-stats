@@ -59,13 +59,13 @@ public enum Failure: Equatable, Sendable {
     }
 }
 
-/// How the client reads a source, decided from `/health` and `/connectors`.
+/// How the client reads a source's activity, decided from `/health` and `/connectors`.
 public enum SourceMode: Equatable, Sendable {
-    /// Read events of this connector id.
+    /// Read events of this connector id (it is enabled, or the server still holds its history).
     case live
-    /// Demo mode with the connector not enabled: read the synthetic `mock` source.
+    /// Demo mode and no real data or account for this source: read the synthetic `mock` source.
     case demo
-    /// Not enabled and no demo data to show.
+    /// Not enabled and nothing stored to show.
     case unconfigured(configured: Bool)
 
     /// The `source` query value to read, or nil when there is nothing to read.
@@ -77,21 +77,52 @@ public enum SourceMode: Equatable, Sendable {
         }
     }
 
-    /// Demo data never replaces a configured account: an enabled connector always reads its own
-    /// events. Apple Health is push-only and enabled by default, so in demo mode it
-    /// counts as live only once it has received data.
+    /// Demo data never hides real data. The activity source is chosen from what the server
+    /// stores: an enabled connector, or one that still holds events (for example after it was
+    /// left out of `STATQUEST_CONNECTORS` in demo mode), is read as itself. Only a source with no
+    /// stored events and no enabled connector falls back to `mock` in demo mode. Whether the
+    /// profile or a manual sync is available is decided separately (`ProfileMode`, `canSync`).
     public static func resolve(_ source: Source, health: Health, connector: Connector?) -> SourceMode {
         let enabled = connector?.enabled == true
         let hasData = (connector?.eventsTotal ?? 0) > 0
         switch source {
         case .github, .spotify:
-            if enabled { return .live }
+            if enabled || hasData { return .live }
         case .appleHealth:
             // The push connector is enabled even in demo mode; it is live once data arrived.
             if hasData || (enabled && !health.demoMode) { return .live }
         }
         if health.demoMode { return .demo }
         return .unconfigured(configured: connector?.configured ?? false)
+    }
+
+    /// A manual pull needs an enabled pull connector; stored history alone is not enough.
+    public static func canSync(_ source: Source, connector: Connector?) -> Bool {
+        guard source.isPullable, let connector, connector.enabled else { return false }
+        return connector.modes.isEmpty || connector.modes.contains("pull")
+    }
+}
+
+/// Where the GitHub profile card comes from. The server reads the profile only for an enabled
+/// GitHub connector, so this is tracked apart from the activity source.
+public enum ProfileMode: Equatable, Sendable {
+    /// Ask the server, which calls GitHub with its own token.
+    case live
+    /// Demo mode with no GitHub account and no stored GitHub activity: show `Profile.demo`.
+    case demo
+    /// Nothing to read; the text explains why (nil: the generic setup hint).
+    case unavailable(String?)
+
+    public static let disabledMessage =
+        "GitHub is configured but not enabled on the server (check STATQUEST_CONNECTORS), so the profile cannot be read. Stored activity is still shown."
+
+    public static func resolve(health: Health, connector: Connector?) -> ProfileMode {
+        if connector?.enabled == true { return .live }
+        let configured = connector?.configured == true
+        let hasData = (connector?.eventsTotal ?? 0) > 0
+        if configured { return .unavailable(disabledMessage) }
+        if health.demoMode && !hasData { return .demo }
+        return .unavailable(nil)
     }
 }
 

@@ -371,6 +371,348 @@ await harness.run("demo profile is deterministic and a year long") {
     try expect(first.isDemo)
 }
 
+print("Review round 1: stored history in demo mode (finding 1)")
+
+await harness.run("stored GitHub/Spotify events are read as themselves in demo mode") {
+    let demo = Health(timezone: "UTC", demoMode: true)
+    let real = Health(timezone: "UTC", demoMode: false)
+    // Real GitHub history, then restarted with STATQUEST_DEMO=true and an allowlist without github.
+    let excluded = Connector(id: "github", modes: ["pull"], enabled: false, configured: true, eventsTotal: 120)
+    try expectEqual(SourceMode.resolve(.github, health: demo, connector: excluded), .live)
+    try expectEqual(SourceMode.resolve(.github, health: real, connector: excluded), .live)
+    let removed = Connector(id: "spotify", modes: ["pull"], enabled: false, configured: false, eventsTotal: 40)
+    try expectEqual(SourceMode.resolve(.spotify, health: demo, connector: removed), .live)
+    try expect(!SourceMode.canSync(.github, connector: excluded), "stored history alone must not enable sync")
+    try expect(SourceMode.canSync(.github, connector: Connector(id: "github", modes: ["pull"], enabled: true, configured: true)))
+    try expect(!SourceMode.canSync(.appleHealth, connector: Connector(id: "apple_health", modes: ["push"], enabled: true, configured: true)))
+}
+
+await harness.run("profile availability is resolved apart from activity") {
+    let demo = Health(timezone: "UTC", demoMode: true)
+    let real = Health(timezone: "UTC", demoMode: false)
+    let on = Connector(id: "github", enabled: true, configured: true)
+    let excluded = Connector(id: "github", enabled: false, configured: true, eventsTotal: 120)
+    let leftover = Connector(id: "github", enabled: false, configured: false, eventsTotal: 5)
+    let nothing = Connector(id: "github", enabled: false, configured: false)
+    try expectEqual(ProfileMode.resolve(health: demo, connector: on), .live)
+    try expectEqual(ProfileMode.resolve(health: demo, connector: excluded), .unavailable(ProfileMode.disabledMessage))
+    try expectEqual(ProfileMode.resolve(health: real, connector: excluded), .unavailable(ProfileMode.disabledMessage))
+    try expectEqual(ProfileMode.resolve(health: demo, connector: leftover), .unavailable(nil))
+    try expectEqual(ProfileMode.resolve(health: demo, connector: nothing), .demo)
+    try expectEqual(ProfileMode.resolve(health: demo, connector: nil), .demo)
+    try expectEqual(ProfileMode.resolve(health: real, connector: nothing), .unavailable(nil))
+}
+
+await harness.run("demo server with excluded GitHub shows its stored history, no synthetic profile") {
+    let stub = StubTransport()
+    stub.on("GET /api/v1/health", body: try fixture("health"))
+    stub.on("GET /api/v1/connectors", json: """
+    [{"id":"github","enabled":false,"configured":true,"modes":["pull"],"events_total":120},
+     {"id":"spotify","enabled":false,"configured":false,"modes":["pull"],"events_total":40},
+     {"id":"apple_health","enabled":true,"configured":true,"modes":["push"],"events_total":0},
+     {"id":"mock","enabled":true,"configured":true,"modes":["pull"],"events_total":16567}]
+    """)
+    stub.on("GET /api/v1/events", body: try fixture("events-commit"))
+    stub.on("GET /api/v1/metrics/daily", json: #"[{"day":"2026-12-05","kind":"commit","unit":"count","sum":3,"count":3}]"#)
+    let snapshot = await Loader(client: client(stub)).load(now: now)
+    try expectEqual(snapshot.modes[.github], .live)
+    try expectEqual(snapshot.state(.github).name, "ready")
+    try expectEqual(snapshot.state(.spotify).name, "ready")
+    try expectEqual(snapshot.state(.appleHealth).name, "demo")
+    try expectEqual(snapshot.profile.name, "unconfigured")
+    try expectEqual(snapshot.profile.failureText, ProfileMode.disabledMessage)
+    try expect(!snapshot.profile.isDemo)
+    try expect(!stub.paths.contains("/api/v1/connectors/github/profile"))
+    try expect(snapshot.isStoredHistoryOnly(.github) && snapshot.isStoredHistoryOnly(.spotify))
+    try expect(!snapshot.canSync(.github))
+    func sources(_ kind: String) -> Set<String> {
+        Set(stub.requests.compactMap { request -> String? in
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard items.contains(where: { ($0.name == "kind" || $0.name == "kinds") && ($0.value ?? "").contains(kind) })
+            else { return nil }
+            return items.first { $0.name == "source" }?.value
+        })
+    }
+    try expectEqual(sources("commit"), ["github"])
+    try expectEqual(sources("music_listen"), ["spotify"])
+    try expectEqual(sources("steps"), ["mock"])
+}
+
+print("Review round 1: partial GitHub profile (finding 3)")
+
+await harness.run("partial flag decodes and is explained while fields stay available") {
+    let full = try decoder.decode(Profile.self, from: try fixture("profile"))
+    try expect(!full.partial)
+    try expectEqual(full.incompleteNotice, nil)
+    try expectEqual(full.calendarNote, nil)
+    let partial = try decoder.decode(Profile.self, from: try fixture("profile-partial"))
+    try expect(partial.partial)
+    try expectEqual(partial.incompleteNotice, Profile.incompleteMessage)
+    try expectEqual(partial.repositories.map(\.name), ["tester/project"])
+    try expectEqual(partial.avatarId, 42)
+    try expectEqual(partial.calendarNote, "GitHub did not return the contribution calendar this time.")
+    let minimal = try decoder.decode(Profile.self, from: try fixture("profile-minimal"))
+    try expectEqual(minimal.calendarNote, "The contribution calendar is not available for this account or token.")
+    // `partial` is required by CONTRACTS.md §11; a body without it does not match the contract.
+    _ = try await expectThrows {
+        try decoder.decode(Profile.self, from: Data(#"{"login":"x","repositories":[],"days":[]}"#.utf8))
+    }
+}
+
+await harness.run("a partial profile with a calendar is ready, not failed") {
+    let stub = liveServer()
+    stub.on("GET /api/v1/connectors/github/profile", json: #"{"login":"tester","name":null,"avatar_id":null,"repositories":[],"total_contributions":4,"days":[{"day":"2026-12-01","count":4}],"partial":true}"#)
+    let snapshot = await Loader(client: client(stub)).load(now: now)
+    try expectEqual(snapshot.profile.name, "ready")
+    try expect(snapshot.profile.value?.partial == true)
+    try expect(snapshot.profile.value?.incompleteNotice != nil && snapshot.profile.value?.calendarNote == nil)
+}
+
+print("Review round 1: server generations (finding 4)")
+
+await harness.run("a sync polling server A neither blocks nor writes into server B") {
+    let gate = Gate()
+    let transport = HandlerTransport(honorsCancellation: false) { request in
+        if request.url?.port == 8080, request.url?.path == "/api/v1/connectors/github/runs" {
+            await gate.wait()
+            return (200, runJSON(5, "github", status: "ok", events: 99))
+        }
+        if request.httpMethod == "POST" { return (202, #"{"run_id":5}"#) }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, sleep: { _ in await Task.yield() })
+    store.sync(.github)
+    try expect(store.syncing.contains(.github))
+    try await eventually("A's poll never started") { await gate.arrivals > 0 }
+    try expect(store.setServer(try unwrap(ServerAddress("http://127.0.0.1:9000"))))
+    try expect(store.syncing.isEmpty, "B must not inherit A's sync")
+    await gate.release()
+    await quiesce()
+    try expectEqual(store.syncNotes[.github], nil)
+    try expectEqual(transport.count("GET :9000/api/v1/health"), 0) // A's sync did not reload B
+    store.sync(.github)
+    try expect(store.syncing.contains(.github), "B can sync while A's old poll unwinds")
+    await store.settle()
+    try expectEqual(transport.count("POST :9000/api/v1/connectors/github/sync"), 1)
+}
+
+await harness.run("a finished note and a pending load of server A are dropped on switch") {
+    let gate = Gate()
+    let transport = HandlerTransport { request in
+        if request.httpMethod == "POST" { return (202, #"{"run_id":1}"#) }
+        if request.url?.path.hasSuffix("/runs") == true { return (200, runJSON(1, "spotify", status: "ok", events: 3)) }
+        if request.url?.path == "/api/v1/health" {
+            if request.url?.port == 8080 { await gate.wait() }
+            return liveAnswer(request, zone: request.url?.port == 9000 ? "Asia/Tokyo" : "Europe/Warsaw")
+        }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport, sleep: { _ in })
+    store.sync(.spotify)
+    // The first reload after the sync waits at A's /health gate.
+    try await eventually("A's reload never started") { await gate.arrivals > 0 }
+    try expect(store.syncNotes[.spotify] != nil, "the finished note is recorded before reloading")
+    store.setServer(try unwrap(ServerAddress("http://127.0.0.1:9000")))
+    try expect(store.syncNotes.isEmpty, "notes belong to the old server")
+    let reload = Task { await store.refresh() }
+    await gate.release()
+    await reload.value
+    await store.settle()
+    try expectEqual(store.snapshot.health?.timezone, "Asia/Tokyo")
+    try expectEqual(store.publishedLoads, 1)
+    try expect(store.syncNotes.isEmpty)
+}
+
+await harness.run("an avatar fetched from server A does not refill B's cache") {
+    let gate = Gate()
+    // The old response arrives despite the cancel, so the generation check must drop it.
+    let transport = HandlerTransport(honorsCancellation: false) { request in
+        if request.url?.path.contains("/avatar/") == true {
+            if request.url?.port == 8080 { await gate.wait() }
+            return (200, "PNG")
+        }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport)
+    let old = Task { await store.avatar(42) }
+    try await eventually("avatar request never started") { await gate.arrivals > 0 }
+    store.setServer(try unwrap(ServerAddress("http://127.0.0.1:9000")))
+    await gate.release()
+    let stale = await old.value
+    try expectEqual(stale, nil)
+    try expectEqual(store.cachedAvatarCount, 0)
+    let fresh = await store.avatar(42)
+    try expectEqual(fresh, Data("PNG".utf8))
+    try expectEqual(transport.count("GET :9000/api/v1/connectors/github/avatar/42"), 1)
+    try expectEqual(store.cachedAvatarCount, 1)
+}
+
+print("Review round 1: cancelled reloads (finding 5)")
+
+await harness.run("a cancelled caller neither publishes an error nor strands a queued reload") {
+    let gate = Gate()
+    let transport = HandlerTransport { request in
+        if request.url?.path == "/api/v1/health" { await gate.wait() }
+        return liveAnswer(request)
+    }
+    let store = Store(transport: transport)
+    let closing = Task { await store.refresh() } // the window being closed
+    try await eventually("first reload never started") { await gate.arrivals > 0 }
+    let reopened = Task { await store.refresh() } // the reopened window, queued behind it
+    await Task.yield()
+    closing.cancel()
+    await gate.release()
+    await reopened.value
+    await closing.value
+    try expectEqual(store.snapshot.connection, .online(Health(version: nil, timezone: "UTC", demoMode: false)))
+    try expectEqual(store.publishedLoads, 2)
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 2)
+    try expect(!store.refreshing)
+}
+
+print("Review round 1: sync results (finding 6)")
+
+@MainActor
+func syncStore(_ runs: [(Int, String)], post: (Int, String) = (202, #"{"run_id":7}"#), attempts: Int = 3)
+    -> (Store, HandlerTransport)
+{
+    let queue = NSLock()
+    nonisolated(unsafe) var replies = runs
+    let transport = HandlerTransport { request in
+        if request.httpMethod == "POST" { return post }
+        if request.url?.path.hasSuffix("/runs") == true {
+            return queue.withLock { replies.count > 1 ? replies.removeFirst() : replies[0] }
+        }
+        return liveAnswer(request)
+    }
+    return (Store(transport: transport, sleep: { _ in }, pollAttempts: attempts), transport)
+}
+
+await harness.run("a run still running at the polling limit is unconfirmed and not reloaded") {
+    let (store, transport) = syncStore([(200, runJSON(7, "spotify", status: "running"))])
+    store.sync(.spotify)
+    await store.settle()
+    try expectEqual(store.syncNotes[.spotify], .unconfirmed(SyncNote.unconfirmedMessage))
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 0)
+    try expectEqual(transport.count("GET :8080/api/v1/connectors/spotify/runs"), 3)
+}
+
+await harness.run("a transient history failure after 202 keeps polling until the run is terminal") {
+    let (store, transport) = syncStore([
+        (500, #"{"detail":"database locked","errors":[]}"#),
+        (200, runJSON(7, "spotify", status: "ok", events: 4)),
+    ])
+    store.sync(.spotify)
+    await store.settle()
+    guard case .finished(_, let events) = store.syncNotes[.spotify] else {
+        throw CheckFailure(description: "expected finished, got \(String(describing: store.syncNotes[.spotify]))")
+    }
+    try expectEqual(events, 4)
+    try expectEqual(transport.count("GET :8080/api/v1/health"), 1) // reloaded after the confirmed run
+}
+
+await harness.run("an error run is terminal and reloads; a refused POST does not") {
+    let (failed, failedTransport) = syncStore([(200, runJSON(7, "spotify", status: "error", error: "rate limit"))])
+    failed.sync(.spotify)
+    await failed.settle()
+    try expectEqual(failed.syncNotes[.spotify], .failed("rate limit"))
+    try expectEqual(failedTransport.count("GET :8080/api/v1/health"), 1)
+
+    let (refused, refusedTransport) = syncStore([], post: (409, #"{"detail":"Connector must be enabled and support pull","errors":[]}"#))
+    refused.sync(.spotify)
+    await refused.settle()
+    try expectEqual(refused.syncNotes[.spotify], .failed("Connector must be enabled and support pull"))
+    try expectEqual(refusedTransport.count("GET :8080/api/v1/health"), 0)
+    try expectEqual(refusedTransport.count("GET :8080/api/v1/connectors/spotify/runs"), 0)
+}
+
+await harness.run("client waitForRun retries failed history reads and ignores other runs") {
+    let stub = StubTransport()
+    stub.on("GET /api/v1/connectors/github/runs", status: 503, json: #"{"detail":"busy","errors":[]}"#)
+    stub.on("GET /api/v1/connectors/github/runs", json: runJSON(8, "github", status: "ok", events: 1))
+    stub.on("GET /api/v1/connectors/github/runs", json: runJSON(9, "github", status: "ok", events: 2))
+    let run = try await client(stub).waitForRun(.github, id: 9, attempts: 5)
+    try expectEqual(run.eventsIngested, 2)
+    try expectEqual(stub.paths.count, 3)
+}
+
+print("Review round 1: anomalous values (finding 7)")
+
+await harness.run("huge and non-finite durations format without trapping") {
+    try expectEqual(Quantity.minutes(431), "7 h 11 min")
+    try expectEqual(Quantity.minutes(45), "45 min")
+    try expectEqual(Quantity.minutes(120), "2 h")
+    try expect(Quantity.minutes(1e20).hasSuffix(" h"))
+    try expect(Quantity.minutes(-1e20).hasPrefix("−"))
+    try expectEqual(Quantity.minutes(.infinity), "–")
+    try expectEqual(Quantity.minutes(.nan), "–")
+    try expect(Quantity.minutes(Double(Int.max)).hasSuffix(" h")) // Int(Double(Int.max)) would trap
+    try expectEqual(Quantity.minutes(999_999_999_999), "16666666666 h 39 min")
+    try expect(!Quantity.count(1e20).isEmpty)
+    try expectEqual(Quantity.count(.infinity), "–")
+    try expect(Quantity.durationAxis(1e20).hasSuffix(" h"))
+    try expectEqual(Quantity.durationAxis(45), "45 min")
+    try expectEqual(Quantity.durationAxis(.nan), "")
+}
+
+await harness.run("chart bounds and ticks stay finite for anomalous sums") {
+    try expectEqual(Quantity.durationTickStep(peak: 431), 120)
+    try expectEqual(Quantity.durationTickStep(peak: 0), 15)
+    try expectEqual(Quantity.durationTickStep(peak: 1e20), nil)
+    try expectEqual(Quantity.durationTickStep(peak: .infinity), nil)
+    try expectEqual(Quantity.upperBound([1e20, 3]), Quantity.plotLimit)
+    try expectEqual(Quantity.upperBound([]), 1)
+    try expectEqual(Quantity.lowerBound([5, -1e20]), -Quantity.plotLimit)
+    try expectEqual(Quantity.plottable(.nan), 0)
+    let range = DayRange(start: "2026-11-22", end: "2026-12-05")
+    let metrics = [
+        Metric(day: "2026-12-05", kind: "sleep", unit: "minutes", sum: 1.5e308),
+        Metric(day: "2026-12-05", kind: "sleep", unit: "minutes", sum: 1.5e308),
+        Metric(day: "2026-12-04", kind: "sleep", unit: "minutes", sum: 1e308),
+    ]
+    let series = metrics.series("sleep", over: range)
+    try expect(series.allSatisfy { $0.value.isFinite })
+    let trend = metrics.trend("sleep", over: range)
+    try expect(trend.recent.isFinite && trend.previous.isFinite)
+    try expectEqual(Trend(recent: .greatestFiniteMagnitude, previous: 1e-300).change, nil)
+}
+
+await harness.run("a 1e20-minute sleep day loads and formats") {
+    let stub = liveServer()
+    stub.on("GET /api/v1/connectors/github/profile", body: try fixture("profile"))
+    stub.on("GET /api/v1/metrics/daily", json: #"[{"day":"2026-12-05","kind":"sleep","unit":"minutes","sum":1e20,"avg":1e20,"min":1e20,"max":1e20,"count":1}]"#)
+    let snapshot = await Loader(client: client(stub)).load(now: now)
+    let data = try unwrap(snapshot.state(.appleHealth).value)
+    let latest = try unwrap(data.metrics.latest("sleep"))
+    try expect(Quantity.minutes(latest.sum).hasSuffix(" h"))
+    try expectEqual(Quantity.upperBound(data.metrics.series("sleep", over: data.range).map(\.value)), Quantity.plotLimit)
+}
+
+await harness.run("event counts saturate instead of overflowing") {
+    let metrics = [
+        Metric(day: "2026-12-04", kind: "music_listen", unit: "minutes", sum: 3, count: Int.max),
+        Metric(day: "2026-12-05", kind: "music_listen", unit: "minutes", sum: 3, count: Int.max),
+        Metric(day: "2026-12-05", kind: "steps", unit: "count", sum: 3, count: 2),
+        Metric(day: "2026-11-01", kind: "music_listen", unit: "minutes", sum: 3, count: 7),
+    ]
+    try expectEqual(metrics.count("music_listen", days: ["2026-12-04", "2026-12-05"]), Int.max)
+    try expectEqual(metrics.count("music_listen", days: ["2026-11-01"]), 7)
+    try expectEqual(metrics.count("steps", days: ["2026-12-05"]), 2)
+}
+
+await harness.run("contribution levels and totals never overflow") {
+    try expectEqual(Profile.level(count: 0, peak: 10), 0)
+    try expectEqual(Profile.level(count: 1, peak: 10), 1)
+    try expectEqual(Profile.level(count: 10, peak: 10), 4)
+    try expectEqual(Profile.level(count: 3, peak: 10), 1 + (3 - 1) * 4 / 10)
+    try expectEqual(Profile.level(count: Int.max, peak: Int.max), 4)
+    try expectEqual(Profile.level(count: Int.max, peak: 1), 4)
+    let huge = Profile(login: "x", name: nil, avatarId: nil, repositories: [], totalContributions: nil,
+                       days: [.init(day: "2026-12-01", count: Int.max), .init(day: "2026-12-02", count: Int.max)])
+    try expectEqual(huge.calendarTotal, Int.max)
+    try expectEqual(Profile.demo(endingAt: now).calendarTotal, Profile.demo(endingAt: now).totalContributions)
+}
+
 print("\n\(harness.passed) passed, \(harness.failed.count) failed")
 if !harness.failed.isEmpty {
     print("Failed: " + harness.failed.joined(separator: ", "))

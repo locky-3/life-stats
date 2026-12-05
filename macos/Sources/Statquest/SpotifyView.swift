@@ -38,8 +38,8 @@ struct SpotifyView: View {
     private func tiles(_ data: SourceData) -> some View {
         let week = data.metrics.series("music_listen", over: data.range).suffix(7)
         let minutes = week.reduce(0) { $0 + $1.value }
-        let plays = data.metrics.filter { $0.kind == "music_listen" && week.map(\.day).contains($0.day) }
-            .reduce(0) { $0 + $1.count }
+        let days = Set(week.map(\.day))
+        let plays = data.metrics.count("music_listen", days: days)
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
             StatTile(title: "Listening time", value: KindFormat.minutes(minutes),
                      trend: data.metrics.trend("music_listen", over: data.range),

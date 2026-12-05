@@ -30,82 +30,42 @@ struct StatquestApp: App {
     }
 }
 
-/// Outcome of the last manual sync of a source, shown next to its refresh button.
-enum SyncNote: Equatable {
-    case finished(Date, events: Int)
-    case failed(String)
-}
-
-@MainActor @Observable
+/// The window's model: persistence and AppKit glue around `Store`, which owns the reload,
+/// sync and avatar work and scopes it to the current server.
+@MainActor
 final class AppModel {
     static let serverKey = "serverAddress"
 
-    private(set) var server: ServerAddress
-    private(set) var snapshot = Snapshot()
-    private(set) var refreshing = false
-    private(set) var syncing: Set<Source> = []
-    private(set) var syncNotes: [Source: SyncNote] = [:]
-    private var avatars: [Int: NSImage] = [:]
-    private var generation = 0
-    private var pending = false
+    let store: Store
 
     init() {
         let saved = UserDefaults.standard.string(forKey: Self.serverKey).flatMap(ServerAddress.init)
-        server = saved ?? .standard
+        store = Store(server: saved ?? .standard)
     }
 
-    private let transport = URLSessionTransport()
-    var client: Client { Client(server: server, transport: transport) }
+    var server: ServerAddress { store.server }
+    var snapshot: Snapshot { store.snapshot }
+    var refreshing: Bool { store.refreshing }
+    var syncing: Set<Source> { store.syncing }
+    var syncNotes: [Source: SyncNote] { store.syncNotes }
 
-    /// Reloads everything. A call made while a reload runs queues one more pass, so data
-    /// requested after a sync or a server change is never dropped.
-    func refresh() async {
-        guard !refreshing else {
-            pending = true
-            return
-        }
-        refreshing = true
-        defer { refreshing = false }
-        repeat {
-            pending = false
-            let started = generation
-            let next = await Loader(client: client).load()
-            if started == generation { snapshot = next } else { pending = true }
-        } while pending && !Task.isCancelled
-    }
+    /// Reloads everything; a call made while a reload runs queues one more pass.
+    func refresh() async { await store.refresh() }
 
-    /// Starts a manual pull and reloads only after the sync history reports the run finished.
-    func sync(_ source: Source) async {
-        guard source.isPullable, syncing.insert(source).inserted else { return }
-        defer { syncing.remove(source) }
-        syncNotes[source] = nil
-        do {
-            let run = try await client.sync(source)
-            syncNotes[source] = .finished(run.finishedAt ?? .now, events: run.eventsIngested)
-        } catch {
-            syncNotes[source] = .failed(Failure(error).message)
-        }
-        await refresh()
-    }
+    /// Starts a manual pull; data reloads after the server confirms the run finished.
+    func sync(_ source: Source) { store.sync(source) }
 
     /// Returns false when the text is not a loopback HTTP address.
     func setServer(_ text: String) -> Bool {
         guard let address = ServerAddress(text) else { return false }
-        if address != server {
-            server = address
-            generation += 1
-            snapshot = Snapshot()
-            avatars = [:]
+        if store.setServer(address) {
             UserDefaults.standard.set(address.description, forKey: Self.serverKey)
-            Task { await refresh() }
+            Task { await store.refresh() }
         }
         return true
     }
 
     func avatar(_ id: Int) async -> NSImage? {
-        if let cached = avatars[id] { return cached }
-        guard let data = try? await client.avatar(id: id), let image = NSImage(data: data) else { return nil }
-        avatars[id] = image
-        return image
+        await store.avatar(id).flatMap(NSImage.init(data:))
     }
 }
