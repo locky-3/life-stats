@@ -140,6 +140,17 @@ more). Save and your whole history is re-levelled.
 `{metric}`, all taken from the first comparison in `when`. Without `reason`, one is generated
 ("Sleep 5h 10m < 6h").
 
+## Comparisons and numeric limits
+
+* `==`, `<=` and `>=` tolerate float noise (relative 1e-9), so `value: 480` matches 479.9999999. `!=` is exactly
+  "not `==`" (same tolerance). `<` and `>` are strict.
+* XP rules compute `floor(value / per) * xp` exactly (no tolerance), then apply `daily_cap`. Negative values
+  give 0.
+* Supported range (decision 0011): `per` must be at least `0.000001` (smaller is a validation error); one XP
+  rule grants at most 10^12 XP per day (larger results are clamped); the character level is capped at **1000**
+  (at the cap the XP bar shows 0 / 0); a per-level cost is computed exactly up to 10^15 XP and clamped above.
+  Inside these limits every formula on this page is exact. No realistic rules file gets near them.
+
 ## Errors
 
 Every error names its location, for example:
