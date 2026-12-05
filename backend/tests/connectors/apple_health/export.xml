@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HealthData [
+  <!ELEMENT HealthData (Record|Workout|ExportDate)*>
+  <!ELEMENT Record EMPTY>
+  <!ELEMENT Workout EMPTY>
+  <!ELEMENT ExportDate EMPTY>
+]>
+<HealthData locale="en_US">
+  <ExportDate value="2025-02-02 12:00:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Test Device" device="name:Test Watch, model:Watch, hardware:Watch1" unit="count" value="200" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:08:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Test Device" device="name:Test Watch, model:Watch, hardware:Watch1" unit="count" value="100" startDate="2025-02-02 08:10:00 +0100" endDate="2025-02-02 08:15:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Test Device" device="name:Test Phone, model:iPhone, hardware:iPhone1" unit="count" value="230" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:15:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierDistanceWalkingRunning" sourceName="Test Watch" unit="km" value="1.5" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:08:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierDistanceCycling" sourceName="Test Bike" unit="mi" value="1" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:08:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierActiveEnergyBurned" sourceName="Test Watch" unit="kJ" value="418.4" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:08:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierRestingHeartRate" sourceName="Test Watch" unit="count/min" value="54" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:08:00 +0100"/>
+  <Record type="HKQuantityTypeIdentifierHeartRateVariabilitySDNN" sourceName="Test Watch" unit="ms" value="48.5" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:08:00 +0100"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Test Phone" value="HKCategoryValueSleepAnalysisAsleep" startDate="2025-02-02 00:00:00 +0100" endDate="2025-02-02 04:00:00 +0100"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Test Watch" value="HKCategoryValueSleepAnalysisAsleepDeep" startDate="2025-02-01 23:00:00 +0100" endDate="2025-02-02 01:00:00 +0100"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Test Watch" value="HKCategoryValueSleepAnalysisAsleepREM" startDate="2025-02-02 04:15:00 +0100" endDate="2025-02-02 05:00:00 +0100"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Test Phone" value="HKCategoryValueSleepAnalysisInBed" startDate="2025-02-01 22:00:00 +0100" endDate="2025-02-02 08:00:00 +0100"/>
+  <Record type="HKCategoryTypeIdentifierMindfulSession" sourceName="Test Watch" startDate="2025-02-02 08:04:00 +0100" endDate="2025-02-02 08:08:00 +0100"/>
+  <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="0.5" durationUnit="hr" sourceName="Test Watch" startDate="2025-02-02 10:00:00 +0100" endDate="2025-02-02 10:40:00 +0100"/>
+</HealthData>
