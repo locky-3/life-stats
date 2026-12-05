@@ -98,3 +98,44 @@ npm run build           → tsc -b && vite build: ✓ built (no mock code, no CD
 npx prettier --check .  → All matched files use Prettier code style!
 gitleaks detect --no-banner --redact (repo root) → 53 commits scanned, no leaks found
 ```
+
+## Fix round 1 (after the Codex and orchestrator reviews)
+
+Rebased onto `main` (now including decisions 0006, 0009–0011 and the ws-connectors-a merge). Contract files are
+byte-identical to `main` (`git diff main -- frontend/src/api/types.ts backend CONTRACTS.md` is empty), and the branch
+changes only `frontend/**` and `.agents/{reports,proposals,reviews}/ws-frontend*`.
+
+| # | Finding | Fix | Tests |
+|---|---|---|---|
+| 1 | Overflow at 360 px (connectors 601 px, breakdown 570 px, quests 384 px) | Single-column grids get a shrinkable track (`grid-cols-1` = `minmax(0,1fr)`), `Panel`/connector cards are `min-w-0`, so the inputs table and curl blocks scroll **inside** their panels. Panel headers wrap (achievement filter). The check also found that the inline nav overflowed at 768 px, so it now starts at `lg`. | `npm run test:layout` (new, `scripts/layout-check.mjs`): headless Chromium against the mock build measures `scrollWidth` of every route (8 routes, connectors with all "Recent runs" tables open) at 360/390/768/1024/1360 px and lists offending elements on failure. Before the fix it reported 570/910/384/815 px; it now passes everywhere. |
+| 2 | Engine 503 shown after ~60 s, misleading "will retry" text | 503 is no longer retried inside the query, so the first one renders at once. A `refetchInterval` installed by `createQueryClient` polls while a query's last result is a 503: every 5 s for the first 12 errors, then every 30 s, with no limit. The notice shows the server's `detail` and a live status ("Retrying automatically every 5 s." / "Checking again now…"), derived from the same function that schedules the polls (`queryErrorProps`). Health and connectors keep their 60 s and 30 s intervals otherwise. | Page tests now use the **production** query client (the `retry: false` option was removed). The CharacterSheet test returns the real backend body, asserts the notice appears after one call, advances fake timers to see the 5 s polls, then recovers and stops polling. `hooks.test.ts` covers the policy. Against the real backend from `main` (`uv run statquest`, engine not wired), the notice appeared after **99 ms** in a production preview build, with `/character` 503s at 77, 5086 and 10097 ms. |
+| 3 | Docs as plain text; webhook payload copied to Apple Health and Manual | `docsHref()` resolves repo-relative `docs_url` against `VITE_DOCS_BASE_URL` (build-time; default `https://github.com/locky-3/life-stats/blob/main/`, the same URL as the image's `org.opencontainers.image.source`). It accepts http(s) as is and drops other schemes, `..`, absolute and empty segments. Per-connector bodies: webhook `{"events":[…]}`, manual one `ManualEntryIn`, Apple Health `{"samples":[{type,value,start,end}]}` with offset timestamps (checked against `apple_health._read_shortcut` and `manual.handle_push` on the connector branches). Unknown push connectors get `--data-binary @payload.json` instead of a guessed body. The mock `manual` connector now has a `push_url`, like `core/registry.py`. | Unit tests parse each example and check its shape. A page test checks the three cards' bodies and that every card has an `https://…/docs/connectors/<id>.md` link with `noopener`. Unsafe docs paths are rejected. |
+| 4 | Mock paging ignores `before`, string-sorts, offset cursor | `src/mocks/eventCursor.ts` mirrors `core/storage.py`: order by (instant in µs, source, id) desc. `next_cursor` is urlsafe base64 of `[ts, source, id]`, and the cursor and `before` are exclusive. Inputs are validated (400 bad cursor, 422 naive `before` or limit outside 1–500). | `eventCursor.test.ts` asserts exact item **identities** across pages for limits 1–4, with equal instants in different offsets, ties on source and id, sub-ms ordering and string≠time order. It also covers a new event inserted between pages (page two unchanged), exclusive `before` in three spellings, `before`+cursor+source together, and the error cases. |
+| 5 | Regex precheck blocked valid YAML | The client blocks only empty text and the 200,000 code point cap (pydantic `max_length`). Everything else goes to `/rules/validate` / `PUT /rules`. The mock validator now parses real YAML (`yaml` package, mock-only) and reports line-numbered errors (syntax, duplicate keys, unknown top-level keys, version, target/multiplier ≤ 0). | Rules page test: `"version": 1` validates (POST) and saves (PUT), and both request bodies are asserted. Tab-indented YAML reaches the server and its line is reported. Precheck unit tests cover quoted keys, flow style and tabs in scalars. Mock validator tests are included. |
+| 6 | Fake progress and mock branch in the production bundle | `uploadFile` always uses XHR (`xhrUpload`). Mock mode installs `mockUpload` (simulated ticks) via `setUploader` from `mocks/browser.ts`, which only the `VITE_MOCK_API` build imports. `npm run build` now runs `scripts/check-bundle.mjs`, which fails if the tick array, mock banner, mock 404 text or MSW strings are in `dist`. `build:mock` asserts they are present, as a control. | Client test: a custom transport never bypasses XHR. Mock test: ticks, then a POST through the transport. `test:layout` uploads a file in the mock preview and checks the progress bar reaches 100% and "Imported N events" appears. |
+| 7 | Decision 0006 | Fixtures fill `buff_kinds` for every id in `buffs`. The history timeline colours each day from `buff_kinds` (▲ buff green / ▼ debuff red, buffs listed first). The neutral-gold fallback is gone; a muted "Effect" only appears if the API ever omits a kind. The breakdown chart shading uses `buff_kinds` too. | History test with effects that are **not** active today (so the kind can only come from `buff_kinds`): row and cell kinds, colours, accessible name, ordering. Fixture invariant: `buff_kinds` keys == `buffs`. |
+
+Minors also addressed: the History range picker uses native radios (arrow keys, one Tab stop; test). Manual entry
+rejects wall times skipped by DST and explains why (tests run in `Europe/Warsaw`). Streaks display
+`current + (active_today ? 1 : 0)` with "today ✓" / "today: not met" wording (orchestrator minor; decision 0004; test).
+A max-level display covers `xp_for_next_level = 0` (decision 0011; test). Not addressed: the Vitest dev-only audit
+advisories (a major test-runner upgrade felt out of scope for a fix round; `npm audit --omit=dev` reports 0).
+
+**Dependency added:** `yaml@^2.9.1` (dependencies; imported only by the mock layer, so it is tree-shaken from the
+production build, which the bundle check confirms).
+
+**Screenshots** were regenerated (`npm run build:mock && npm run screenshots`). Visible changes: the history
+timeline colours, connector cards (docs buttons, push examples), and the tab bar now extends to 1023 px.
+
+### Final check run (fix round 1)
+```
+npm run lint            → clean
+npm run typecheck       → clean
+npm run format:check    → All matched files use Prettier code style!
+npm test -- --run       → Test Files 15 passed (15), Tests 152 passed (152)
+npm run build           → built; check-bundle: production bundle is free of mock code (6 JS files).
+npm run build:mock      → check-bundle: mock build contains the mock layer (8 JS files).
+npm run test:layout     → layout: no horizontal overflow on any route; mock upload works.
+gitleaks detect --no-banner --redact → no leaks found
+npm audit --omit=dev    → found 0 vulnerabilities
+```
