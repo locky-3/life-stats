@@ -1,6 +1,6 @@
 # Status board
 
-_Last updated: 2026-12-05 final integration._
+_Last updated: 2026-12-05 local release._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
@@ -16,7 +16,9 @@ The combined candidate (including the pending demo cleanup) passed 513 backend t
 again after the final DevOps correction, with `COMPOSE_PROFILES=mqtt` set and only the isolated app started.
 A fresh-clone Docker run verified the default demo on localhost and confirmed that disabling demo preserved
 a manual entry and edited rules. GitHub-hosted CI was not run and nothing was pushed during this takeover.
-The final release gate runs on the completed integration tree before a local fast-forward to main.
+The final gate passed on a fresh clone of integration at `9effc33`: 513 backend, 178 frontend,
+14 script, and 11 Playwright tests, plus lint, type checks, production build, and Gitleaks.
+The same clone booted a default demo on localhost and produced a character with five stats.
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
