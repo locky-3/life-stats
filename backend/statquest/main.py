@@ -38,6 +38,9 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logging.basicConfig(level=settings.log_level)
         logging.getLogger().setLevel(settings.log_level)
+        # HTTP client traces can include unsanitized provider response headers and status text.
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
+        logging.getLogger("httpx").setLevel(logging.WARNING)
         settings.prepare_paths()
         db = StatquestDatabase(settings.db_path)
         db.initialize()

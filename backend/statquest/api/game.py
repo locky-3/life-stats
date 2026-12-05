@@ -10,6 +10,8 @@ from fastapi import APIRouter, HTTPException
 from statquest.api import schemas
 from statquest.api.runtime import CurrentRuntime
 from statquest.contracts import is_valid_kind
+from statquest.core.registry import CONNECTOR_ID
+from statquest.core.storage import source_daily_metrics
 
 router = APIRouter()
 
@@ -46,12 +48,20 @@ def history(
 
 @router.get("/metrics/daily", response_model=list[schemas.DailyMetric])
 def daily_metrics(
-    runtime: CurrentRuntime, start: date | None = None, end: date | None = None, kinds: str | None = None
+    runtime: CurrentRuntime,
+    start: date | None = None,
+    end: date | None = None,
+    kinds: str | None = None,
+    source: str | None = None,
 ) -> list[schemas.DailyMetric]:
     start, end = date_range(runtime, start, end)
     selected = None if kinds is None else [kind.strip() for kind in kinds.split(",")]
     if selected is not None and not all(map(is_valid_kind, selected)):
         raise HTTPException(422, "Invalid metric kind")
+    if source is not None:
+        if not CONNECTOR_ID.fullmatch(source):
+            raise HTTPException(422, "Invalid connector id")
+        return source_daily_metrics(runtime.db, source, runtime.settings.timezone, start, end, selected)
     return runtime.game.service.daily_metrics(start, end, selected)
 
 

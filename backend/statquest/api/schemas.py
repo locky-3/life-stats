@@ -70,6 +70,26 @@ class ConnectorInfo(BaseModel):
     docs_url: str | None = None
 
 
+class GitHubRepository(BaseModel):
+    name: str
+    private: bool
+
+
+class GitHubContributionDay(BaseModel):
+    day: date
+    count: int
+
+
+class GitHubProfile(BaseModel):
+    login: str
+    name: str | None
+    avatar_id: int | None
+    repositories: list[GitHubRepository]
+    total_contributions: int | None
+    days: list[GitHubContributionDay]
+    partial: bool
+
+
 class SyncRun(BaseModel):
     id: int
     connector_id: str

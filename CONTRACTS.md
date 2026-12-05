@@ -138,7 +138,7 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 | GET `/character` | `?day=` | `Character` | `day` defaults to today (configured tz) |
 | GET `/stats/{stat_id}/breakdown` | `?day=` | `StatBreakdown` | 404 unknown stat |
 | GET `/history` | `?start=&end=` | `list[HistoryDay]` | default last 30 days; max 366 days |
-| GET `/metrics/daily` | `?start=&end=&kinds=a,b` | `list[DailyMetric]` | |
+| GET `/metrics/daily` | `?start=&end=&kinds=a,b&source=` | `list[DailyMetric]` | Optional source filter, see §11 |
 | GET `/quests` | `?day=` | `list[Quest]` | |
 | GET `/achievements` | – | `list[Achievement]` | |
 | GET `/buffs` | `?day=` | `list[Buff]` | |
@@ -146,6 +146,8 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 | DELETE `/events/{source}/{source_event_id}` | – | 204 | only `source == "manual"`, else 403 |
 | POST `/manual-entries` | `ManualEntryIn` | `EventOut` (201) | 422 on bad kind/unit |
 | GET `/connectors` | – | `list[ConnectorInfo]` | never returns secret values |
+| GET `/connectors/github/profile` | – | `GitHubProfile` | Profile, visible repositories and contribution calendar, see §11 |
+| GET `/connectors/github/avatar/{avatar_id}` | Positive signed 64-bit decimal ID | Image bytes | Media types and size limit in §11 |
 | POST `/connectors/{id}/sync` | – | `SyncAccepted` (202) | 409 if not enabled or not PULL |
 | GET `/connectors/{id}/runs` | `?limit=` (≤100, default 20) | `list[SyncRun]` | |
 | POST `/connectors/{id}/push` | raw body (≤ 5 MB) | `PushAccepted` | **requires** `Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN` (constant-time compare); 503 if token unset; 401 bad token; 400 `PayloadError` |
@@ -365,3 +367,81 @@ cd backend  && uv sync && uv run ruff check . && uv run ruff format --check . &&
 cd frontend && npm ci && npm run lint && npm run typecheck && npm test -- --run && npm run build
 gitleaks detect --no-banner --redact      # from repo root
 ```
+
+## 11. Desktop reads (macOS client)
+
+These GET endpoints use the `/api/v1` base path. Errors use the shared JSON shape
+`{"detail":"message","errors":[]}`. The `errors` array may contain validation messages.
+Unexpected server failures return 500.
+
+### GET `/api/v1/metrics/daily`
+
+All query parameters are optional.
+
+| Parameter | Meaning |
+|---|---|
+| `start` | First local day, inclusive, in `YYYY-MM-DD` format. Defaults to 29 days before `end`. |
+| `end` | Last local day, inclusive, in `YYYY-MM-DD` format. Defaults to today in `STATQUEST_TIMEZONE`. |
+| `kinds` | Comma-separated metric kind IDs from §3.1, including valid `custom.*` IDs. Defaults to all kinds. |
+| `source` | Raw event source ID matching `^[a-z][a-z0-9_]{1,31}$`, for example `apple_health`. Omit to use the existing dashboard aggregates across sources. |
+
+With `source`, the server reads raw events for that source. The local date uses `ts` for start-anchored
+metrics and `end_ts` for end-anchored metrics when present. Sleep with an end time therefore counts on
+the local wake-up day. For end-anchored metrics without an end time, the date uses `ts`.
+
+A 200 response contains one row per day and kind, ordered by day and then kind. The four aggregate
+values are JSON numbers and `count` is an integer. A range with no matching events returns `[]`,
+including for a valid source ID with no stored events. Missing days and kinds are omitted.
+
+```json
+[
+  {"day":"2026-12-05","kind":"sleep","unit":"minutes","sum":420,"avg":420,"min":420,"max":420,"count":1}
+]
+```
+
+422 indicates an invalid date, kind or source ID, a reversed range, or a range longer than 366
+calendar days. 503 can occur when `source` is omitted and the dashboard engine is unavailable.
+
+### GET `/api/v1/connectors/github/profile`
+
+No parameters. The server queries GitHub GraphQL for the configured username using the server's
+credential. A 200 response contains the profile, up to 24 visible repositories owned by the account in
+descending push order, and the flattened GitHub contribution calendar for GitHub's default time range.
+The calendar dates come from GitHub. `name`, `avatar_id` and `total_contributions` can be null.
+`repositories` and `days` are always arrays and can be empty. `avatar_id` is a positive signed 64-bit
+integer when present. `total_contributions` and each day's `count` are nonnegative integers.
+
+`partial` is `true` when GitHub reports GraphQL errors alongside a usable user profile. The server
+returns the available fields, with unavailable contribution data represented by `total_contributions: null`
+and `days: []`. Unavailable repositories are omitted from the array. Optional fields can also be absent
+when GitHub reports no GraphQL errors, in which case `partial` is `false`.
+
+```json
+{
+  "login":"tester",
+  "name":"Test Profile",
+  "avatar_id":42,
+  "repositories":[{"name":"tester/project","private":false}],
+  "total_contributions":2,
+  "days":[{"day":"2026-12-01","count":2}],
+  "partial":false
+}
+```
+
+409 indicates missing or invalid configuration or a disabled GitHub connector. 502 indicates an
+upstream HTTP or network failure, a 10-second request deadline, or a response without a usable user
+profile. Error details contain a server message. The profile read leaves event sync and its run history
+independent and makes no avatar request.
+
+### GET `/api/v1/connectors/github/avatar/{avatar_id}`
+
+Pass the profile's `avatar_id` as a positive signed 64-bit integer written in ASCII decimal digits,
+without a sign or leading zeros. The server fetches the 128-pixel GitHub avatar from
+`avatars.githubusercontent.com` without credentials when the client calls this endpoint. A 200
+response contains raw image bytes, capped at 256 KiB, with `Content-Type` set to
+`image/png`, `image/jpeg`, `image/webp` or `image/gif`. The response has
+`Cache-Control: private, max-age=3600` and `X-Content-Type-Options: nosniff`.
+
+422 indicates an invalid `avatar_id`. 409 indicates a missing or disabled GitHub connector. 502
+indicates an upstream HTTP or network failure, a 5-second request deadline, unsupported media type
+or content encoding, or an empty or oversized image.

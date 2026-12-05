@@ -7,13 +7,13 @@ from base64 import b64decode, urlsafe_b64encode
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 from duckdb import DuckDBPyConnection
 
-from statquest.api.schemas import EventOut, EventsPage, SyncRun
-from statquest.contracts import Database, Event, SimpleDatabase
+from statquest.api.schemas import DailyMetric, EventOut, EventsPage, SyncRun
+from statquest.contracts import METRIC_KINDS, Database, Event, SimpleDatabase
 
 Trigger = Literal["schedule", "manual", "push", "stream", "startup"]
 RunStatus = Literal["ok", "error", "running"]
@@ -52,6 +52,41 @@ def remove_demo_data(db: Database) -> int:
             con.execute("DELETE FROM connector_state WHERE connector_id = 'mock'")
             con.execute("DELETE FROM sync_runs WHERE connector_id = 'mock'")
     return deleted
+
+
+def source_daily_metrics(
+    db: Database,
+    source: str,
+    timezone: str,
+    start: date,
+    end: date,
+    kinds: list[str] | None,
+) -> list[DailyMetric]:
+    # Match the dbt models' local day and aggregation rules on just this source's raw events.
+    end_kinds = [kind.id for kind in METRIC_KINDS.values() if kind.day_anchor == "end"]
+    with db.connect() as con:
+        rows = con.execute(
+            """
+            WITH dated AS (
+                SELECT CAST(timezone(?, CASE WHEN kind IN (SELECT unnest(?::VARCHAR[]))
+                    THEN coalesce(end_ts, ts) ELSE ts END) AS DATE) AS local_day,
+                    kind, ts, unit, value
+                FROM raw_events
+                WHERE source = ? AND (?::VARCHAR[] IS NULL OR kind IN (SELECT unnest(?::VARCHAR[])))
+            )
+            SELECT local_day, kind, arg_max(unit, ts), sum(value), avg(value), min(value),
+                max(value), count(*)
+            FROM dated
+            WHERE local_day BETWEEN ? AND ?
+            GROUP BY local_day, kind
+            ORDER BY local_day, kind
+            """,
+            [timezone, end_kinds, source, kinds, kinds, start, end],
+        ).fetchall()
+    return [
+        DailyMetric(day=day, kind=kind, unit=unit, sum=total, avg=avg, min=low, max=high, count=count)
+        for day, kind, unit, total, avg, low, high, count in rows
+    ]
 
 
 def connector_state(db: Database, connector_id: str) -> ConnectorState:

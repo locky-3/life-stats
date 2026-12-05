@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import hmac
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from anyio import to_thread
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from starlette.requests import ClientDisconnect
 
 from statquest.api import schemas
 from statquest.api.runtime import CurrentRuntime
 from statquest.api.upload import MIB, payload_headers, read_upload
+from statquest.connectors.github.profile import AVATAR_MEDIA_TYPES, MAX_AVATAR_ID, get_avatar, get_profile
 from statquest.contracts import (
     METRIC_KINDS,
     Connector,
+    ConnectorConfigError,
+    ConnectorError,
     ConnectorMode,
     PayloadError,
     PushPayload,
@@ -99,6 +102,62 @@ async def manual_entry(body: schemas.ManualEntryIn, runtime: CurrentRuntime) -> 
         raise HTTPException(422, str(exc)) from None
     assert event is not None
     return event
+
+
+def github_read_registration(runtime: CurrentRuntime) -> Registration:
+    entry = runtime.registry.entries.get("github")
+    if entry is None or not entry.configured:
+        raise HTTPException(409, "GitHub is not configured")
+    require_connector(entry, ConnectorMode.PULL)
+    return entry
+
+
+_GITHUB_READ_ERRORS: dict[int | str, dict[str, Any]] = {
+    409: {"model": schemas.ErrorResponse},
+    502: {"model": schemas.ErrorResponse},
+}
+
+
+@router.get("/connectors/github/profile", response_model=schemas.GitHubProfile, responses=_GITHUB_READ_ERRORS)
+async def github_profile(runtime: CurrentRuntime) -> schemas.GitHubProfile:
+    entry = github_read_registration(runtime)
+    try:
+        return await get_profile(entry.settings)
+    except ConnectorConfigError:
+        raise HTTPException(409, "GitHub configuration is invalid") from None
+    except ConnectorError:
+        raise HTTPException(502, "GitHub profile is unavailable") from None
+
+
+@router.get(
+    "/connectors/github/avatar/{avatar_id}",
+    response_class=Response,
+    responses={
+        **_GITHUB_READ_ERRORS,
+        200: {
+            "content": {
+                media_type: {"schema": {"type": "string", "format": "binary"}}
+                for media_type in sorted(AVATAR_MEDIA_TYPES)
+            }
+        },
+    },
+)
+async def github_avatar(
+    avatar_id: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")], runtime: CurrentRuntime
+) -> Response:
+    parsed_id = int(avatar_id)
+    if parsed_id > MAX_AVATAR_ID:
+        raise HTTPException(422, "Invalid GitHub avatar id")
+    github_read_registration(runtime)
+    try:
+        body, media_type = await get_avatar(parsed_id)
+    except ConnectorError:
+        raise HTTPException(502, "GitHub avatar is unavailable") from None
+    return Response(
+        body,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/connectors", response_model=list[schemas.ConnectorInfo])
