@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Achievement, Character, ConnectorInfo, HistoryDay, Quest, StatBreakdown } from "../api/types";
 import {
   achievementsView,
@@ -11,7 +11,7 @@ import {
   questsView,
   STAT_DEFS,
 } from "./fixtures";
-import { enableMockApi } from "./browser";
+import { disableMockApi, enableMockApi, MOCK_UPLOAD_TICKS, mockUpload } from "./browser";
 import { api, setTransport } from "../api/client";
 
 const world = buildWorld("2026-12-05");
@@ -95,7 +95,30 @@ describe("browser mock transport", () => {
       await expect(api.statBreakdown("NOPE")).rejects.toMatchObject({ status: 404 });
       await expect(api.recompute()).resolves.toMatchObject({ ok: true });
     } finally {
+      disableMockApi();
+    }
+  });
+
+  it("simulates upload progress in mock mode only, then posts through the transport", async () => {
+    vi.useFakeTimers();
+    const transport = vi.fn(async (req: Request) => {
+      expect(new URL(req.url).pathname).toBe("/api/v1/connectors/apple_health/import");
+      expect(req.method).toBe("POST");
+      return Response.json({ accepted: 7 });
+    });
+    setTransport(transport);
+    try {
+      const progress: number[] = [];
+      const p = mockUpload("/connectors/apple_health/import", new File(["x"], "export.zip"), {
+        onProgress: (f) => progress.push(f),
+      });
+      await vi.runAllTimersAsync();
+      await expect(p).resolves.toEqual({ accepted: 7 });
+      expect(progress).toEqual([...MOCK_UPLOAD_TICKS, 1]);
+      expect(transport).toHaveBeenCalledTimes(1);
+    } finally {
       setTransport(null);
+      vi.useRealTimers();
     }
   });
 });

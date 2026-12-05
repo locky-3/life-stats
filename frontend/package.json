@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "vite",
     "dev:mock": "VITE_MOCK_API=1 vite",
-    "build": "tsc -b && vite build",
-    "build:mock": "VITE_MOCK_API=1 vite build",
+    "build": "tsc -b && vite build && node scripts/check-bundle.mjs",
+    "build:mock": "VITE_MOCK_API=1 vite build && node scripts/check-bundle.mjs --mock",
     "preview": "vite preview",
     "lint": "eslint .",
     "typecheck": "tsc -b --noEmit",

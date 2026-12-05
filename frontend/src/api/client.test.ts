@@ -231,18 +231,14 @@ describe("uploadFile (XHR)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("simulates progress through a custom (mock) transport", async () => {
-    vi.useFakeTimers();
+  it("always uploads with XHR, even when a custom transport is set", async () => {
     const transport = vi.fn(async () => Response.json({ accepted: 7 }));
     setTransport(transport);
-    const progress: number[] = [];
-    const p = uploadFile("/connectors/apple_health/import", new File(["x"], "export.zip"), {
-      onProgress: (f) => progress.push(f),
-    });
-    await vi.runAllTimersAsync();
-    await expect(p).resolves.toEqual({ accepted: 7 });
-    expect(progress.at(-1)).toBe(1);
-    expect(progress.length).toBeGreaterThan(2);
-    vi.useRealTimers();
+    vi.stubGlobal("XMLHttpRequest", FakeXHR);
+    const p = uploadFile("/connectors/apple_health/import", new File(["x"], "export.zip"));
+    FakeXHR.last!.respond(200, JSON.stringify({ accepted: 3 }));
+    await expect(p).resolves.toEqual({ accepted: 3 });
+    expect(transport).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

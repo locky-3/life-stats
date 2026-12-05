@@ -58,10 +58,6 @@ export function setTransport(next: Transport | null): void {
   transport = next ?? defaultTransport;
 }
 
-export function hasCustomTransport(): boolean {
-  return transport !== defaultTransport;
-}
-
 function origin(): string {
   return typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
     ? window.location.origin
@@ -162,24 +158,13 @@ export interface UploadOptions {
   signal?: AbortSignal;
 }
 
-/** Multipart upload with progress (fetch cannot report upload progress, so this uses XHR). */
-export function uploadFile<T>(path: string, file: File, options: UploadOptions = {}): Promise<T> {
+export type Uploader = (path: string, file: File, options: UploadOptions) => Promise<unknown>;
+
+/** Multipart upload with real progress events (fetch cannot report upload progress, so this uses XHR). */
+export function xhrUpload<T>(path: string, file: File, options: UploadOptions = {}): Promise<T> {
   const form = new FormData();
   form.append("file", file, file.name);
   const url = apiUrl(path);
-
-  if (hasCustomTransport()) {
-    // Mock mode: simulate a few progress ticks, then hand the request to the transport.
-    return (async () => {
-      for (const f of [0.15, 0.4, 0.7, 0.95]) {
-        options.onProgress?.(f);
-        await new Promise((r) => setTimeout(r, 120));
-      }
-      const res = await request<T>("POST", path, { body: form, signal: options.signal });
-      options.onProgress?.(1);
-      return res;
-    })();
-  }
 
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -208,6 +193,17 @@ export function uploadFile<T>(path: string, file: File, options: UploadOptions =
     options.signal?.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(form);
   });
+}
+
+let uploader: Uploader = xhrUpload;
+
+/** Swap the uploader (mock mode only; production always uploads with XHR). */
+export function setUploader(next: Uploader | null): void {
+  uploader = next ?? xhrUpload;
+}
+
+export function uploadFile<T>(path: string, file: File, options: UploadOptions = {}): Promise<T> {
+  return uploader(path, file, options) as Promise<T>;
 }
 
 // --- endpoints (CONTRACTS.md §4) -----------------------------------------------------------
