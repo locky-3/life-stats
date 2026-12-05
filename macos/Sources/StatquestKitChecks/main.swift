@@ -154,6 +154,21 @@ await harness.run("avatar is fetched through the server proxy") {
     try expectEqual(stub.paths, ["/api/v1/connectors/github/avatar/42"])
 }
 
+await harness.run("open period totals are dated by when they arrived") {
+    let day = try decoder.decode(Event.self, from: Data("""
+    {"source":"apple_health","source_event_id":"t","kind":"steps","ts":"2026-12-05T00:00:00+01:00",
+     "end_ts":"2026-12-06T00:00:00+01:00","value":5120,"unit":"count","attributes":{},
+     "ingested_at":"2026-12-05T22:47:50.123456Z"}
+    """.utf8))
+    let received = try Date.ISO8601FormatStyle().parse("2026-12-05T22:47:50Z")
+    try expect(abs(day.measuredAt.timeIntervalSince(received) - 0.123) < 0.001, "\(day.measuredAt)")
+    let night = try unwrap(decoder.decode(EventsPage.self, from: try fixture("events-sleep")).items.first)
+    try expectEqual(night.measuredAt, night.endTs)
+    let data = SourceData(range: DayRange(start: "2026-12-05", end: "2026-12-05"), events: [day, night], metrics: [])
+    try expectEqual(data.latestMeasurement("steps"), day.measuredAt)
+    try expectEqual(data.latestMeasurement("sleep"), night.endTs)
+}
+
 print("Days and trends")
 
 await harness.run("day range uses the server time zone") {

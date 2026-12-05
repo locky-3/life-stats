@@ -86,14 +86,21 @@ public struct Event: Decodable, Identifiable, Equatable, Sendable {
     public let value: Double
     public let unit: String
     public let attributes: [String: Attribute]
+    public let ingestedAt: Date?
 
     public var id: String { source + "/" + sourceEventId }
     /// The moment a measurement is complete: the end of an interval, otherwise its start.
-    public var measuredAt: Date { endTs ?? ts }
+    /// A period total pushed before its window closes (e.g. "today so far") would end in the
+    /// future, so the time the server received it caps the value.
+    public var measuredAt: Date {
+        let end = endTs ?? ts
+        guard let ingestedAt else { return end }
+        return min(end, max(ingestedAt, ts))
+    }
 
     public init(
         source: String, sourceEventId: String, kind: String, ts: Date, endTs: Date? = nil,
-        value: Double, unit: String, attributes: [String: Attribute] = [:]
+        value: Double, unit: String, attributes: [String: Attribute] = [:], ingestedAt: Date? = nil
     ) {
         self.source = source
         self.sourceEventId = sourceEventId
@@ -103,6 +110,7 @@ public struct Event: Decodable, Identifiable, Equatable, Sendable {
         self.value = value
         self.unit = unit
         self.attributes = attributes
+        self.ingestedAt = ingestedAt
     }
 
     /// Attribute values are `str | int | float | bool | null`; the client only reads strings.
