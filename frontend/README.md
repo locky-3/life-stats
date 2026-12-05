@@ -11,11 +11,12 @@ telemetry.
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `npm run dev`                                      | dev server on :5173, proxies `/api` → `http://127.0.0.1:8000`                                                               |
 | `npm run dev:mock` / `VITE_MOCK_API=1 npm run dev` | dev server with the mock API (no backend needed)                                                                            |
-| `npm run build`                                    | type-check (`tsc -b`) and build to `dist/` (no mock code included)                                                          |
+| `npm run build`                                    | type-check (`tsc -b`), build to `dist/`, then `scripts/check-bundle.mjs` fails the build if mock code reached it            |
 | `npm run build:mock`                               | build with the mock API baked in (for demos / screenshots)                                                                  |
 | `npm run preview`                                  | serve `dist/` (also proxies `/api`)                                                                                         |
 | `npm run lint` / `typecheck` / `format`            | eslint, `tsc --noEmit`, prettier                                                                                            |
 | `npm test -- --run`                                | vitest + Testing Library, all pages against the mock API                                                                    |
+| `npm run test:layout`                              | after `build:mock`: headless Chromium checks every route for horizontal overflow at 360–1360 px and does a mock upload      |
 | `npm run screenshots`                              | after `build:mock`: starts `vite preview`, saves PNGs to `docs/screenshots/` (needs `npx playwright install chromium` once) |
 
 ## Mock API
@@ -25,7 +26,11 @@ telemetry.
 and any static file server. The fixtures ([`src/mocks/fixtures.ts`](src/mocks/fixtures.ts)) generate ~13 months of
 seeded data and run a small version of the rules engine over it, so the sheet, breakdowns, history, quests and
 achievements agree with each other. State is in memory: manual entries, syncs and rules edits persist until reload.
-The same handlers back the test-suite (`msw/node`).
+The same handlers back the test-suite (`msw/node`). Mock uploads (simulated progress) live in
+[`src/mocks/browser.ts`](src/mocks/browser.ts); the production client always uploads with XHR.
+
+Connector `docs_url` values are repo-relative (CONTRACTS §2). The UI links them under `VITE_DOCS_BASE_URL`
+(build-time, default `https://github.com/locky-3/life-stats/blob/main/`); set it to your own mirror if needed.
 
 ## Layout
 
