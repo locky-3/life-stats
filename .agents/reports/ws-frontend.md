@@ -139,3 +139,29 @@ npm run test:layout     → layout: no horizontal overflow on any route; mock up
 gitleaks detect --no-banner --redact → no leaks found
 npm audit --omit=dev    → found 0 vulnerabilities
 ```
+
+## Fix round 2 (Codex round-2 review)
+
+Rebased onto `main` at `193d263` (ws-connectors-b, decisions 0011 and 0012). CONTRACTS.md, the Python contracts and
+schemas, and `frontend/src/api/types.ts` are identical to `main`. Decision 0012 (demo cleanup at startup) needs no
+frontend change.
+
+| # | Finding | Fix | Test (reviewer's scenario) |
+| --- | --- | --- | --- |
+| 1 | 503 notice disappears while a poll is in flight | TanStack resets a data-less query to `pending` and clears `error` when it refetches (`fetchState` in query-core). `createQueryClient` now installs a `QueryCache` whose `onError`/`onSuccess` remember each query's last fetch error until a fetch succeeds. Every API hook goes through `useApiQuery`, which, while such a query is pending again, reports `isError` with that error (`isFetching` stays true). The `ErrorPanel` keeps the server's detail and reads "Checking again now…", then shows the 5 s schedule again when the retry also returns 503. The first request of a query that has never failed still shows the skeleton. This is global, so History, Quests, Breakdown, Rules and Connectors get the same behaviour. | `CharacterSheet.test.tsx` uses the production client (`renderRoute`). The first `/character` returns the backend's 503 body. The test advances to the 5 s poll and **holds the second response pending**, then asserts the notice text, "Checking again now…", and no "Loading character…" or busy status. It releases another 503 and asserts "Retrying automatically every 5 s." again. This test fails on the previous `hooks.ts`. A second test checks that a never-failed first load still shows the skeleton. The existing 503 recovery test still passes. |
+| 2 | Offset-free manual entry breaks `GET /events` | `POST /manual-entries` in the mock now parses `ts`/`end_ts` as the backend does (checked against pydantic and `manual._localize` on `main`). Offset-free date-times, bare dates (midnight) and `"YYYY-MM-DD HH:MM"` are wall time in the mock's timezone (the one `/health` reports). Offsets with or without a colon, `z`, and Unix numbers (seconds, or milliseconds above 2e10) are also accepted. The mock stores the UTC instant at µs precision (`…Z`), so `GET /events` cannot meet an unparseable stored ts. Anything else (wrong shape, Feb 30, 24:00, offset ≥ 24 h, non-string/number) returns 422 `ts: Input should be a valid datetime` and nothing is stored. `end_ts < ts` returns 422 as in the connector. | `eventCursor.test.ts` "mock POST /manual-entries timestamps": the reviewer's exact body `{"kind":"mood","value":4,"ts":"2026-01-01T10:00:00"}` returns 201 with an offset ts, and `GET /events?source=manual&limit=1` returns 200 with it. Further tests cover offset to UTC with microseconds kept, the other accepted forms, six invalid inputs (422, nothing stored, `GET /events` still 200), and invalid or earlier `end_ts`. The suite also passes under `TZ=Europe/Warsaw` and `TZ=America/St_Johns`. |
+| 3 | Cursor rejects a 129-emoji id; Unicode tie order differs from DuckDB | `decodeEventCursor` counts the id in code points (Python `len`, 1–256) and rejects lone surrogates, which the backend rejects via `event_id.encode()`. `compareKeys` orders `source` and `source_event_id` with `compareText`, which compares by code point. That is the UTF-8 byte order DuckDB uses for VARCHAR. JavaScript's `<` compares UTF-16 units and put U+E000…U+FFFF above astral characters. | Exact ids across page boundaries (limits 1, 2, 4) at one instant and source, inserted in reverse: `U+F0000 x`, 129×U+1F600, U+FFFD, U+E000, `é`, `z`. The reviewer's case: 129 emoji on page one at `limit=1`, its cursor decodes to that exact id, and page two returns 200 with U+E000. `compareText` agrees with a byte-wise UTF-8 comparison on every pair from a 13-string sample. The test also asserts that JavaScript's native `<` disagrees on U+1F600 vs U+E000. Limits: 256 emoji accepted, 257 rejected, empty rejected, escaped lone surrogate rejected. |
+
+No existing test was changed or weakened; 20 tests were added (152 → 172).
+
+### Final check run (fix round 2)
+```
+npm run lint            → clean
+npm run typecheck       → clean
+npm run format:check    → All matched files use Prettier code style!
+npm test -- --run       → Test Files 15 passed (15), Tests 172 passed (172)
+npm run build           → built; check-bundle: production bundle is free of mock code (6 JS files).
+npm run build:mock      → check-bundle: mock build contains the mock layer (8 JS files).
+npm run test:layout     → layout: no horizontal overflow on any route; mock upload works.
+gitleaks detect --no-banner --redact → no leaks found
+```
