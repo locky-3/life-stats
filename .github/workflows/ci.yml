@@ -135,7 +135,7 @@ jobs:
       - name: Start the isolated demo stack and wait until healthy
         run: |
           compose=(docker compose --env-file /dev/null -p statquest-ci -f docker-compose.yml -f e2e/compose.test.yml)
-          "${compose[@]}" up --no-build --detach --wait --wait-timeout 180
+          "${compose[@]}" up --no-build --detach --wait --wait-timeout 180 statquest
           echo "BASE_URL=http://$("${compose[@]}" port statquest 8080)" >> "$GITHUB_ENV"
       - name: Playwright
         working-directory: e2e

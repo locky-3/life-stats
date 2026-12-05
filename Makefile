@@ -121,7 +121,7 @@ e2e-ci: ## Start an isolated demo stack on a free port, run Playwright, and remo
 	  cleanup() { "$${compose[@]}" down --volumes; docker image rm "$$STATQUEST_E2E_IMAGE" >/dev/null 2>&1 || true; }; \
 	  trap cleanup EXIT; \
 	  trap 'exit 130' INT; trap 'exit 143' TERM; \
-	  "$${compose[@]}" up --build --detach --wait --wait-timeout 180; \
+	  "$${compose[@]}" up --build --detach --wait --wait-timeout 180 statquest; \
 	  address=$$("$${compose[@]}" port statquest 8080); \
 	  if ! (cd $(E2E) && BASE_URL="http://$$address" E2E_PUSH_CONFIGURED=1 npx playwright test); then \
 	    "$${compose[@]}" logs --no-color --tail 200 statquest; exit 1; \

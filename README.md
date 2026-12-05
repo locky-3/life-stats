@@ -163,9 +163,9 @@ the parts are pinned in [CONTRACTS.md](CONTRACTS.md).
 
 ## Security in one paragraph
 
-The UI and API have no login, so the port is bound to `127.0.0.1`. The API guards browser requests that change data
-against cross-site request forgery. Push endpoints use a bearer token checked in constant time and can
-receive data from your phone. Exposing them beyond localhost is covered in
+The UI and API have no login, so the port is bound to `127.0.0.1`. The API applies its browser origin guard to state-changing
+API requests except connector push POSTs. Those requests use a bearer token checked in constant time
+and can receive data from your phone. Exposing them beyond localhost is covered in
 [docs/security.md](docs/security.md), including a reverse-proxy setup that exposes only the push path over HTTPS.
 
 ## Development
@@ -210,8 +210,7 @@ Dockerfile, docker-compose.yml, Makefile, .github/workflows/ci.yml
   are planned.
 * **Strava** rotates refresh tokens. The newest one is stored after the next successful pull; if the app stops
   in between, rerun the authorize helper ([docs/connectors/strava.md](docs/connectors/strava.md)).
-* **Demo data stays** in the database when you switch to real sources (see *Bring your own keys*). A demo left
-  running for weeks also slowly over-reports workouts (a guaranteed recent workout is re-added on every sync).
+* **Demo data stays** in the database when you switch to real sources (see *Bring your own keys*).
 * **Single user, single process.** One DuckDB file and no login, by design.
 
 ## How this repo was built

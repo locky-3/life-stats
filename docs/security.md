@@ -16,7 +16,7 @@ file, your API keys in `.env`, and the webhook token.
 | Threat | Mitigation |
 |---|---|
 | Other devices on your network reaching the UI/API | Compose binds to `127.0.0.1:8080` only. The UI/API has **no login** by design, so it must not be reachable from other machines (see below). |
-| Cross-site request forgery (CSRF) | State-changing API calls (`POST`/`PUT`/`DELETE`) are refused when the browser marks them cross-site (`Sec-Fetch-Site`) or the `Origin` does not match the `Host`. The API sends no permissive CORS headers. |
+| Cross-site request forgery (CSRF) | For API `POST`/`PUT`/`DELETE` requests, the browser origin guard refuses `cross-site` or `same-site` fetch markers and an `Origin` that does not match the `Host`. Connector push POSTs are exempt from the guard and require bearer authentication. The API sends no permissive CORS headers. |
 | Someone guessing the push token | `POST /api/v1/connectors/<id>/push` requires `Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN`, compared in constant time. With no token set, push is disabled (503). Use a long random token: `openssl rand -hex 32`. |
 | Hostile payloads (webhook JSON, Apple Health exports, rules YAML) | Size limits (5 MB push bodies, `STATQUEST_MAX_UPLOAD_MB` uploads, 200 KB rules), XML parsed with `defusedxml` (no entities, no external references, zip-bomb ratio limits), YAML with `safe_load` plus depth/alias limits, rules conditions are data and never evaluated as code, parameterised SQL only, upload temp files kept inside the data dir. |
 | Leaking secrets | Secrets come only from the environment, are never logged, never returned by the API (only `is_set`), and are redacted from stored error messages. |
