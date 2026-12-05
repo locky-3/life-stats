@@ -37,6 +37,14 @@ import {
   type MockWorld,
 } from "./fixtures";
 import { MOCK_RULES_TEXT } from "./rulesText";
+import {
+  compareKeys,
+  decodeEventCursor,
+  encodeEventCursor,
+  eventKey,
+  instantMicros,
+  type EventKey,
+} from "./eventCursor";
 
 export interface MockState {
   world: MockWorld;
@@ -188,19 +196,35 @@ export function createHandlers(state: MockState) {
       const params = new URL(request.url).searchParams;
       const source = params.get("source");
       const kind = params.get("kind");
-      const limit = Math.min(500, Number(params.get("limit") || 100));
-      // Opaque cursor (decision 0003); the mock simply encodes an offset.
-      const offset = Number(params.get("cursor")?.replace(/^o:/, "") || 0) || 0;
-      const all = state.manualEvents
+      const limit = Number(params.get("limit") ?? 100);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500)
+        return error(422, "limit must be between 1 and 500", ["limit: between 1 and 500"]);
+      let before: bigint | null = null;
+      const beforeParam = params.get("before");
+      if (beforeParam !== null) {
+        before = instantMicros(beforeParam);
+        if (before === null) return error(422, "The before cursor requires a timezone offset");
+      }
+      let position: EventKey | null = null;
+      const cursor = params.get("cursor");
+      if (cursor !== null) {
+        position = decodeEventCursor(cursor);
+        if (!position) return error(400, "Invalid event cursor");
+      }
+      const rows = state.manualEvents
         .filter((e) => (!source || e.source === source) && (!kind || e.kind === kind))
-        .sort((a, b) => b.ts.localeCompare(a.ts));
-      const items = all.slice(offset, offset + limit);
-      const more = offset + limit < all.length;
-      const body: EventsPage = {
-        items,
-        next_before: items.at(-1)?.ts ?? null,
-        next_cursor: more ? `o:${offset + limit}` : null,
-      };
+        .map((e) => ({ event: e, key: eventKey(e) }))
+        // `before` is an exclusive timestamp filter; the cursor is exclusive on the whole key.
+        .filter(
+          ({ key }) => (before === null || key[0] < before) && (!position || compareKeys(key, position) < 0),
+        )
+        .sort((a, b) => compareKeys(b.key, a.key));
+      const items = rows.slice(0, limit).map((r) => r.event);
+      const last = items.at(-1);
+      const body: EventsPage =
+        rows.length > limit && last
+          ? { items, next_before: last.ts, next_cursor: encodeEventCursor(last) }
+          : { items, next_before: null, next_cursor: null };
       return HttpResponse.json(body);
     }),
 

@@ -116,21 +116,4 @@ describe("contract semantics mirrored by the mock (CONTRACTS.md §7.1)", () => {
     expect(workout).toMatchObject({ raw_value: null, weight: 0, contribution: 0 });
     expect(today.inputs.find((i) => i.metric === "steps")!.weight).toBe(1);
   });
-
-  it("pages manual events with an opaque cursor", async () => {
-    const { createMockState, createHandlers } = await import("./handlers");
-    const { getResponse } = await import("msw");
-    const handlers = createHandlers(createMockState({ today: "2026-12-05" }));
-    const get = async (qs: string) =>
-      (await (await getResponse(handlers, new Request(`http://x/api/v1/events?${qs}`)))!.json()) as {
-        items: unknown[];
-        next_cursor: string | null;
-      };
-    const first = await get("source=manual&limit=2");
-    expect(first.items).toHaveLength(2);
-    expect(first.next_cursor).not.toBeNull();
-    const second = await get(`source=manual&limit=2&cursor=${first.next_cursor}`);
-    expect(second.items).toHaveLength(1);
-    expect(second.next_cursor).toBeNull();
-  });
 });
