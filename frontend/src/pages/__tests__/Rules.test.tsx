@@ -40,19 +40,64 @@ describe("Rules (/rules)", () => {
     expect(await screen.findByText("Looks good! The rules are valid.")).toBeInTheDocument();
   });
 
-  it("catches obvious problems locally before sending", async () => {
+  it("only blocks empty text locally", async () => {
+    let calls = 0;
+    server.events.on("request:start", ({ request }) => {
+      if (request.url.includes("/rules")) calls++;
+    });
+    renderRoute("/rules");
+    const view = await editor();
+    const before = calls;
+    replaceText(view, "  \n");
+    await userEvent.click(screen.getByTestId("rules-validate"));
+    expect(await screen.findByTestId("rules-errors")).toHaveTextContent("The rules file is empty.");
+    await userEvent.click(screen.getByTestId("rules-save"));
+    expect(calls).toBe(before);
+    server.events.removeAllListeners();
+  });
+
+  it("sends supported YAML syntax to the server: a quoted top-level version key validates and saves", async () => {
+    const bodies: Array<{ method: string; text: string }> = [];
+    server.events.on("request:start", ({ request }) => {
+      if (/\/rules(\/validate)?$/.test(new URL(request.url).pathname) && request.method !== "GET") {
+        void request
+          .clone()
+          .json()
+          .then((b: { text: string }) => bodies.push({ method: request.method, text: b.text }));
+      }
+    });
+    renderRoute("/rules");
+    const view = await editor();
+    const quoted = MOCK_RULES_TEXT.replace(/^version: 1$/m, '"version": 1');
+    expect(quoted).not.toBe(MOCK_RULES_TEXT);
+    replaceText(view, quoted);
+
+    await userEvent.click(screen.getByTestId("rules-validate"));
+    expect(await screen.findByText("Looks good! The rules are valid.")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("rules-save"));
+    expect(await screen.findByText(/Saved\. Your character was recomputed/)).toBeInTheDocument();
+    expect(mockState().rulesText).toBe(quoted);
+    await waitFor(() =>
+      expect(bodies).toEqual([
+        { method: "POST", text: quoted },
+        { method: "PUT", text: quoted },
+      ]),
+    );
+    server.events.removeAllListeners();
+  });
+
+  it("leaves YAML syntax errors to the server and marks the reported line", async () => {
     let calls = 0;
     server.events.on("request:start", ({ request }) => {
       if (request.url.includes("/rules/validate")) calls++;
     });
     renderRoute("/rules");
     const view = await editor();
-    replaceText(view, "stats:\n\t- id: STR\n");
+    replaceText(view, "version: 1\nstats:\n\t- id: STR\n");
     await userEvent.click(screen.getByTestId("rules-validate"));
     const errors = await screen.findByTestId("rules-errors");
-    expect(errors).toHaveTextContent("line 2: YAML does not allow tabs for indentation.");
-    expect(errors).toHaveTextContent("Missing top-level `version: 1`.");
-    expect(calls).toBe(0);
+    expect(errors).toHaveTextContent(/line 3: /);
+    expect(calls).toBe(1);
     server.events.removeAllListeners();
   });
 

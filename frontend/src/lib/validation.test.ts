@@ -84,15 +84,22 @@ describe("precheckRules", () => {
   it("rejects empty text", () => {
     expect(precheckRules("   \n")).toEqual(["The rules file is empty."]);
   });
-  it("flags tab indentation with line numbers and a missing version", () => {
-    expect(precheckRules("stats:\n\t- id: STR")).toEqual([
-      "line 2: YAML does not allow tabs for indentation.",
-      "Missing top-level `version: 1`.",
-    ]);
+  it("leaves YAML syntax to the server (quoted keys, flow style, tabs in scalars, no version)", () => {
+    for (const text of [
+      '"version": 1\nstats: []\n',
+      "'version': 1\n",
+      "{version: 1, stats: []}\n",
+      "version: 1\nnote: |\n  a\tb\n",
+      "stats: []\n",
+      "---\nversion: 1\n...\n",
+    ])
+      expect(precheckRules(text)).toEqual([]);
   });
-  it("enforces the 200k size cap", () => {
-    expect(precheckRules(`version: 1\n#${"x".repeat(200_000)}`)).toContain(
-      "Rules text is over the 200,000 character limit.",
-    );
+  it("enforces the 200k size cap in code points, like the server", () => {
+    expect(precheckRules(`version: 1\n#${"x".repeat(200_000)}`)).toEqual([
+      "Rules text is 200,012 characters; the limit is 200,000.",
+    ]);
+    // 100k astral characters are 200k UTF-16 units but only 100k code points.
+    expect(precheckRules(`version: 1\n#${"💪".repeat(100_000)}`)).toEqual([]);
   });
 });

@@ -14,13 +14,12 @@ import type {
   RecomputeResult,
   RulesDoc,
   RulesIn,
-  RulesValidation,
   SyncAccepted,
   SyncRun,
 } from "../api/types";
 import { addDays } from "../lib/format";
 import { localToday } from "../lib/today";
-import { CUSTOM_KIND_RE, precheckRules } from "../lib/validation";
+import { CUSTOM_KIND_RE } from "../lib/validation";
 import {
   METRIC_KINDS,
   achievementsView,
@@ -37,6 +36,7 @@ import {
   type MockWorld,
 } from "./fixtures";
 import { MOCK_RULES_TEXT } from "./rulesText";
+import { validateRulesText } from "./rulesValidation";
 import {
   compareKeys,
   decodeEventCursor,
@@ -85,32 +85,6 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 function error(status: number, detail: string, errors: string[] = []) {
   const body: ErrorResponse = { detail, errors };
   return HttpResponse.json(body, { status });
-}
-
-function validateRulesText(text: string): RulesValidation {
-  const errors = precheckRules(text);
-  const lines = text.split("\n");
-  lines.forEach((line, i) => {
-    const target = /^\s*-?\s*.*\btarget:\s*(-?[\d.]+)/.exec(line);
-    if (target && Number(target[1]) <= 0) errors.push(`line ${i + 1}: target must be > 0`);
-    const mult = /multiplier:\s*(-?[\d.]+)/.exec(line);
-    if (mult && Number(mult[1]) <= 0) errors.push(`line ${i + 1}: multiplier must be > 0`);
-    const unknownKey = /^(\w+):/.exec(line);
-    const allowed = [
-      "version",
-      "character",
-      "leveling",
-      "stats",
-      "xp",
-      "buffs",
-      "quests",
-      "streaks",
-      "achievements",
-    ];
-    if (unknownKey && !allowed.includes(unknownKey[1]!))
-      errors.push(`${unknownKey[1]}: unknown top-level key`);
-  });
-  return { valid: errors.length === 0, errors };
 }
 
 export function createHandlers(state: MockState) {

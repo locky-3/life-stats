@@ -81,21 +81,18 @@ export function validateManualEntry(
   };
 }
 
+/** Server cap on `RulesIn.text` (pydantic `max_length`, counted in code points). */
+export const RULES_MAX_CHARS = 200_000;
+
 /**
- * Cheap client-side checks before sending rules to the server (which does the real validation).
- * Catches empty input, tabs (YAML forbids tab indentation), the size cap and a missing version.
+ * The only client-side gate before rules go to the server, which owns YAML parsing and validation.
+ * It blocks just what the server would reject whatever the YAML says: empty text and the size cap.
+ * Any other syntax (quoted keys, flow style, anchors, …) is left to `/rules/validate` and `PUT /rules`.
  */
 export function precheckRules(text: string): string[] {
-  const errors: string[] = [];
-  if (!text.trim()) {
-    errors.push("The rules file is empty.");
-    return errors;
-  }
-  if (text.length > 200_000) errors.push("Rules text is over the 200,000 character limit.");
-  const lines = text.split("\n");
-  lines.forEach((line, i) => {
-    if (/^\t+/.test(line)) errors.push(`line ${i + 1}: YAML does not allow tabs for indentation.`);
-  });
-  if (!/^version:\s*\d+/m.test(text)) errors.push("Missing top-level `version: 1`.");
-  return errors;
+  if (!text.trim()) return ["The rules file is empty."];
+  const chars = [...text].length;
+  if (chars > RULES_MAX_CHARS)
+    return [`Rules text is ${chars.toLocaleString("en-US")} characters; the limit is 200,000.`];
+  return [];
 }
