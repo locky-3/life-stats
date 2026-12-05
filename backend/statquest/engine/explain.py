@@ -38,15 +38,25 @@ def _input_line(inp: InputResult) -> str:
 def explain_stat(stat: StatRule, r: StatDayResult) -> list[str]:
     """Bullets ordered from the headline to the details."""
     out: list[str] = []
-    window = f"{r.window_days}-day average" if r.window_days > 1 else "today's score"
+    if r.window_days > 1:
+        window = f"{r.window_days}-day average"
+    else:
+        window = "yesterday's score" if r.window_excludes_today else "today's score"
     if r.modifiers:
         mods = " ".join(_mult(m.multiplier) for m in r.modifiers)
         out.append(f"{stat.id} is {fmt_num(r.value)}: {window} {fmt_num(r.base_value)}, then {mods}")
     else:
-        out.append(f"{stat.id} is {fmt_num(r.value)}: the {window} of your daily {stat.id} scores")
+        if r.window_days > 1:
+            out.append(f"{stat.id} is {fmt_num(r.value)}: the {window} of your daily {stat.id} scores")
+        else:
+            out.append(f"{stat.id} is {fmt_num(r.value)}: {window}")
 
-    if r.daily_score is None:
+    if r.daily_score is None and r.window_excludes_today:
         out.append(f"No {stat.id} data today yet, so today does not count toward the average")
+        if r.window_days == 1:
+            out.append(f"{stat.id} shows yesterday's score until today's data arrives")
+    elif r.daily_score is None:
+        out.append(f"No {stat.id} data on this day, so it does not count toward the average")
     else:
         for inp in r.inputs:
             out.append(_input_line(inp))
@@ -60,7 +70,8 @@ def explain_stat(stat: StatRule, r: StatDayResult) -> list[str]:
 
     if r.window_days > 1:
         if r.window_days_with_data == 0:
-            out.append(f"No data in the last {r.window_days} days, so {stat.id} is 0")
+            span = "previous" if r.window_excludes_today else "last"
+            out.append(f"No data in the {span} {r.window_days} days, so {stat.id} is 0")
         else:
             out.append(
                 f"{r.window_days}-day average: {fmt_num(r.base_value)} "

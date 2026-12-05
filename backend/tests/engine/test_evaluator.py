@@ -66,7 +66,8 @@ def test_level_for_xp(total: int, expected: tuple[int, int, int]) -> None:
 
 def test_level_is_capped() -> None:
     level, into, nxt = level_for_xp(10**12, 1, 1)
-    assert (level, into, nxt) == (1000, 10**12 - 999, 1)  # MAX_LEVEL = 1000, matching the rules' caps
+    # MAX_LEVEL = 1000, matching the rules' caps; at the cap progress shows 0/0 (decision 0011)
+    assert (level, into, nxt) == (1000, 0, 0)
 
 
 # --- primitives ----------------------------------------------------------------------
@@ -493,7 +494,7 @@ def test_condition_on_comparison_object() -> None:
 
 def test_level_boundary_exact_xp_levels_up_with_zero_into_it() -> None:
     # base 1, growth 1: every level costs 1 XP, so 999 XP is exactly level 1000 with 0 into it
-    assert level_for_xp(999, 1, 1) == (1000, 0, 1)
+    assert level_for_xp(999, 1, 1) == (1000, 0, 0)  # the cap: 0/0 progress (decision 0011)
     assert level_for_xp(998, 1, 1) == (999, 0, 1)
     # the cumulative cost of level n is reached exactly -> level n, 0 XP into it
     assert level_for_xp(100 + 115 + 132, 100, 1.15) == (4, 0, 152)
@@ -509,7 +510,8 @@ def test_level_cost_rounds_half_up() -> None:
     ("raw", "per", "xp", "cap", "expected"),
     [
         (0.9999999995, 1, 1, None, 0),  # a real shortfall is not a full unit
-        (0.7 + 0.1, 0.1, 1, None, 8),  # 7.999999999999999 tenths: float noise, 8 full units
+        # exact floor, no tolerance (decision 0011): 0.7 + 0.1 is 0.7999999999999999, i.e. 7 tenths
+        (0.7 + 0.1, 0.1, 1, None, 7),
         (1e-6 * 3, 1e-6, 2, None, 6),
         (10, 1e-6, 1, 10, 10),  # 10,000,000 units, capped to 10
         (1e300, 1e-6, 1_000_000, 50, 50),  # huge quotient: capped before multiplying
@@ -701,3 +703,202 @@ def test_default_momentum_buff_is_active_in_the_morning_with_sleep_deprived() ->
     # a 20-minute workout yesterday is not enough
     metrics = {day(0): {"workout": md(20)}, day(1): {"sleep": md(300)}}
     assert "momentum" not in {b.buff_id for b in evaluate(rules, metrics, day(1)).days[-1].buffs}
+
+
+# --- fix round 2 (Codex round-2 review, decision 0011) ----------------------------------------
+
+
+def test_one_day_window_keeps_yesterday_when_today_has_no_data_yet() -> None:
+    # finding 1: a valid one-day Strength window; both inputs on target yesterday, neither today
+    rules = make_rules(
+        stats=[
+            stat(
+                "STR",
+                [
+                    {"metric": "steps", "target": 10000, "weight": 1},
+                    {"metric": "workout", "target": 30, "weight": 1},
+                ],
+                window=1,
+            )
+        ]
+    )
+    metrics: Metrics = {day(0): {"steps": md(10_000), "workout": md(30)}, day(1): {"sleep": md(480)}}
+    ev = evaluate(rules, metrics, day(1))
+    yesterday, today = ev.days[-2].stats["STR"], ev.days[-1].stats["STR"]
+    assert yesterday.base_value == pytest.approx(100.0)
+    assert today.daily_score is None
+    assert today.window_excludes_today
+    assert today.base_value == pytest.approx(100.0)  # yesterday's value, not 0
+    assert today.value == pytest.approx(100.0)
+    assert today.window_days_with_data == 1
+    assert today.delta_7d == pytest.approx(100.0)  # 7 days ago is before tracking (0)
+    assert "STR shows yesterday's score until today's data arrives" in today.explanation
+    # the same day once it is in the past: the configured semantics, a day without data -> 0
+    past = evaluate(rules, metrics, day(2)).days[1].stats["STR"]
+    assert not past.window_excludes_today
+    assert past.base_value == pytest.approx(0.0)
+
+
+def test_today_without_data_does_not_take_a_calendar_slot() -> None:
+    # a 3-day window today covers the previous 3 days (day 1..3), not day 2..4 with today empty
+    rules = make_rules(stats=[stat("STR", [{"metric": "steps", "target": 10000}], window=3)])
+    metrics: Metrics = {
+        day(0): {"steps": md(10_000)},  # 100: outside both windows
+        day(1): {"steps": md(2_000)},  # 20: only inside the window that leaves today out
+        day(2): {"steps": md(4_000)},  # 40
+        day(3): {"steps": md(6_000)},  # 60
+    }
+    s = evaluate(rules, metrics, day(4)).days[-1].stats["STR"]
+    assert s.window_excludes_today
+    assert s.window_days_with_data == 3
+    assert s.base_value == pytest.approx(40.0)  # (20 + 40 + 60) / 3
+    # once day 4 has data it is back in its own window: (40 + 60 + 80) / 3
+    metrics[day(4)] = {"steps": md(8_000)}
+    s = evaluate(rules, metrics, day(4)).days[-1].stats["STR"]
+    assert not s.window_excludes_today
+    assert s.base_value == pytest.approx(60.0)
+
+
+@pytest.mark.parametrize(
+    ("raw", "per", "xp", "cap", "expected"),
+    [
+        (99_999_999.99995, 1, 1, None, 99_999_999),  # exact floor, no tolerance (§7.1 item 9)
+        (0.3, 0.1, 1, None, 3),  # the decimal values: 0.3 is three tenths
+        (2.9999999999999996, 1, 1, None, 2),
+        (2, 1e-6, 1000, None, 2_000_000_000),  # fits BIGINT: no clamp below 10^12
+        (10, 1e-6, 1_000_000, None, 10**12),  # 10^13 -> clamped at 10^12 (decision 0011)
+        (10, 1e-6, 1, 10, 10),
+        (float("inf"), 1, 1, None, 10**12),
+        (float("inf"), 1, 1, 7, 7),
+    ],
+)
+def test_xp_floor_is_exact_and_clamped_at_10_to_the_12(
+    raw: float, per: float, xp: int, cap: int | None, expected: int
+) -> None:
+    assert MAX_XP_PER_RULE_DAY == 10**12
+    assert xp_for_rule(raw, per, xp, cap) == expected
+
+
+def test_exact_floor_in_an_evaluation() -> None:
+    rules = make_rules(xp=[{"id": "x", "metric": "steps", "per": 1, "xp": 1}])
+    ev = evaluate(rules, {D0: {"steps": md(99_999_999.99995)}}, D0)
+    assert ev.days[0].ledger[0].xp == 99_999_999
+
+
+def test_not_equal_is_exactly_not_equal() -> None:
+    # decision 0011: `!=` is `not ==`, sharing its tolerance
+    for lhs, rhs in [(100, 100.00000001), (100, 100), (100, 101), (0.1 + 0.2, 0.3), (1e-10, 0)]:
+        assert compare(lhs, "!=", rhs) is (not compare(lhs, "==", rhs))
+    assert compare(100, "!=", 100.00000001) is False
+    assert compare(100, "!=", 101) is True
+
+
+def test_level_cap_shows_zero_progress() -> None:
+    # base 1, growth 1: level 1000 at 999 XP; more XP stays level 1000 with 0/0 progress
+    assert level_for_xp(999, 1, 1) == (1000, 0, 0)
+    assert level_for_xp(1000, 1, 1) == (1000, 0, 0)
+    assert level_for_xp(10**15, 1, 1) == (1000, 0, 0)
+    rules = make_rules(
+        leveling={"base_xp": 1, "growth": 1, "stat_base_xp": 1, "stat_growth": 1},
+        xp=[{"id": "x", "metric": "steps", "per": 1, "xp": 1, "stat": "STR"}],
+    )
+    d = evaluate(rules, {D0: {"steps": md(5000)}}, D0).days[0]
+    assert (d.level, d.xp_into_level, d.xp_for_next_level, d.total_xp) == (1000, 0, 0, 5000)
+    s = d.stats["STR"]
+    assert (s.level, s.xp_into_level, s.xp_for_next_level, s.xp) == (1000, 0, 0, 5000)
+
+
+def test_level_cost_is_exact_up_to_10_to_the_15_and_clamped_above() -> None:
+    assert xp_to_next_level(50, 1, 2) == 2**49  # 562,949,953,421,312: exact
+    assert xp_to_next_level(51, 1, 2) == 10**15  # 2^50 > 10^15: clamped
+    assert xp_to_next_level(52, 1, 2) == 10**15
+    # exact on the decimal values: 100 * 1.15^2 = 132.25 -> 132; 100 * 1.15^3 = 152.0875 -> 152
+    assert [xp_to_next_level(n, 100, 1.15) for n in (3, 4)] == [132, 152]
+    # 1.5 * 1.1^1 = 1.65 -> 2; 5 * 1.1^1 = 5.5 -> 6 (half up, exact although 1.1 is not a binary float)
+    assert xp_to_next_level(2, 1.5, 1.1) == 2
+    assert xp_to_next_level(2, 5, 1.1) == 6
+    # cumulative thresholds use the exact costs
+    total = sum(xp_to_next_level(n, 100, 1.2) for n in range(1, 30))
+    assert level_for_xp(total, 100, 1.2) == (30, 0, xp_to_next_level(30, 100, 1.2))
+    assert level_for_xp(total - 1, 100, 1.2)[0] == 29
+
+
+def _long_horizon_rules() -> Any:
+    return make_rules(
+        leveling={"base_xp": 100, "growth": 1.15, "stat_base_xp": 50, "stat_growth": 1.12},
+        streaks=[
+            # holds on every day without data
+            {
+                "id": "idle",
+                "name": "Idle",
+                "when": {"metric": "steps", "op": ">=", "value": 1, "missing": True},
+            },
+            {"id": "walker", "name": "Walker", "when": {"metric": "steps", "op": ">=", "value": 8000}},
+        ],
+        achievements=[
+            {"id": "s450", "title": "S450", "xp": 1000, "criterion": {"streak": {"id": "idle", "gte": 450}}},
+            {
+                "id": "d700",
+                "title": "D700",
+                "xp": 500,
+                "criterion": {
+                    "days": {"when": {"metric": "steps", "op": "<", "value": 1, "missing": True}, "gte": 700}
+                },
+            },
+            {"id": "lvl8", "title": "L8", "xp": 7, "criterion": {"level": {"gte": 8}}},
+            {"id": "never", "title": "N", "xp": 9, "criterion": {"streak": {"id": "walker", "gte": 3}}},
+        ],
+    )
+
+
+@pytest.mark.parametrize("n", [0, 300, 449, 450, 451, 500, 700, 703, 900, 1500])
+def test_far_future_days_match_a_full_day_by_day_evaluation(n: int) -> None:
+    # finding 3: XP from streak/days achievements unlocking after the old 400-day shortcut
+    rules = _long_horizon_rules()
+    metrics: Metrics = {D0: {"steps": md(9000)}, day(1): {"steps": md(9000)}}
+    target = day(1 + n)
+    fast = evaluate(rules, metrics, day(1), target)
+    full = evaluate(rules, metrics, day(1), target, fast_forward=False)
+    assert fast.days[-1].day == full.days[-1].day == target
+    a, b = fast.days[-1], full.days[-1]
+    assert (a.total_xp, a.level, a.xp_into_level, a.xp_for_next_level, a.title) == (
+        b.total_xp,
+        b.level,
+        b.xp_into_level,
+        b.xp_for_next_level,
+        b.title,
+    )
+    assert a.streaks == b.streaks
+    assert {k: (v.value, v.delta_7d, v.level) for k, v in a.stats.items()} == {
+        k: (v.value, v.delta_7d, v.level) for k, v in b.stats.items()
+    }
+    assert [x.buff_id for x in a.buffs] == [x.buff_id for x in b.buffs]
+    assert fast.achievements == full.achievements
+
+
+def test_day_500_includes_the_450_day_streak_achievement() -> None:
+    rules = _long_horizon_rules()
+    metrics: Metrics = {D0: {"steps": md(9000)}}
+    ev = evaluate(rules, metrics, D0, day(500))
+    last = ev.days[-1]
+    # idle holds every day (day 0: 9000 steps; later: no data, missing: true): 450 days after day 449
+    assert ev.achievements["s450"].unlocked_on == day(449)
+    assert last.total_xp >= 1000
+    assert last.streaks["idle"].current == 500  # days 0..499
+    # day by day up to FAST_FORWARD_AFTER_DAYS after the natural range, then only unlock days + target
+    assert len(ev.days) < 410
+
+
+def test_far_future_day_is_fast() -> None:
+    rules = _long_horizon_rules()
+    ev = evaluate(rules, {D0: {"steps": md(9000)}}, D0, date(9999, 12, 31))
+    assert ev.days[-1].day == date(9999, 12, 31)
+    assert ev.achievements["s450"].unlocked_on == day(449)
+    assert ev.achievements["d700"].unlocked_on == day(700)  # steps < 1 holds from day 1 on
+
+
+def test_data_far_after_today_is_ignored_even_inside_an_extended_range() -> None:
+    rules = make_rules(xp=[{"id": "x", "metric": "steps", "per": 1000, "xp": 1}])
+    metrics: Metrics = {D0: {"steps": md(1000)}, day(MAX_FUTURE_DAYS + 5): {"steps": md(9000)}}
+    ev = evaluate(rules, metrics, D0, day(MAX_FUTURE_DAYS + 10))
+    assert ev.days[-1].total_xp == 1  # the bad-clock day never counts

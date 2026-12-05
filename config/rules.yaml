@@ -77,6 +77,8 @@ character:
 #  level 20 at ~15,500 and level 30 at ~98,000 XP (most of a year of active days).
 #  A lower `growth` (e.g. 1.15) levels you up much faster.
 #  Per-stat levels use stat_base_xp / stat_growth the same way.
+#  Limits: levels stop at 1000 (progress then shows 0 / 0); a single level never
+#  costs more than 10^15 XP.
 # -----------------------------------------------------------------------------
 leveling:
   base_xp: 100
@@ -162,6 +164,8 @@ stats:
 #  Every full `per` units of a metric in a day grants `xp`.
 #  `stat` (optional) grants the same amount as XP for that stat's level.
 #  `daily_cap` (optional) limits the XP one rule can give per day.
+#  Full units are counted exactly (9,999.9 steps per 1,000 = 9 units); `per` is
+#  at least 0.000001 and one rule never gives more than 10^12 XP a day.
 #  ids: lower case snake_case, unique.
 # -----------------------------------------------------------------------------
 xp:
