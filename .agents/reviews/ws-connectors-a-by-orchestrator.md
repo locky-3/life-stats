@@ -28,4 +28,4 @@ Ownership: `git diff --stat main...feat/ws-connectors-a` touches only owned path
 
 VERDICT: REQUEST_CHANGES
 1. Backfill all days since the last sync in mock `pull` (bounded to 90 days) + a test.
-2. Make short nights / great days RNG-driven and occasional (≈10–15%), with a deterministic guarantee of one short night in the last 3 days and one great day in the last 7, and a smooth fitness arc + tests.
+2. Make short nights / great days RNG-driven and occasional (≈10–15%), with a smooth fitness arc + tests. Deterministic demo guarantee (updated after the integration trial, see ws-engine-by-orchestrator.md): **last night** (sleep ending today) is short (< 6h) so a debuff is active *today*, and **yesterday** had a workout ≥ 30 min (feeds the engine's new `offset_days: 1` buff), so the demo shows a buff and a debuff at any time of day.
