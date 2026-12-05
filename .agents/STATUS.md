@@ -1,19 +1,20 @@
 # Status board
 
-_Last updated: 2026-12-05 (core fix r1 + engine review running)_
+_Last updated: 2026-12-05 (all wave-1/2 builders done except devops)_
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
 | ws-core | Codex / gpt-6.2-sol (high) | feat/ws-core | 2 · fix round 1 | Claude: REQUEST_CHANGES (bulk upsert, cross-site import). Orchestrator: REQUEST_CHANGES (decision 0003). Codex fixing |
-| ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @6466ba8 | 2 · review | built ✅ (168 tests). Orchestrator: REQUEST_CHANGES (incomplete today, morning buff). Codex reviewer running |
-| ws-connectors-a | Codex / gpt-6.2-sol (high) | feat/ws-connectors-a @ae0be5a | 2 · review | built ✅ (73 tests green). Orchestrator: REQUEST_CHANGES (2 mock fixes). Claude reviewer queued for the next free slot |
-| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend | 1 · building | character-sheet UI + mock API |
-| ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b | 1 · building | spotify, strava, apple_health, mqtt |
-| ws-devops-docs | Claude / claude-opus-5-5 (high) | – | queued (wave 2) | brief ready |
+| ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine | 2 · fix round 1 | Codex: REQUEST_CHANGES (5). Orchestrator: REQUEST_CHANGES (2) + decision 0006. Claude fixing |
+| ws-connectors-a | Codex / gpt-6.2-sol (high) | feat/ws-connectors-a @ae0be5a | 2 · review | Orchestrator: REQUEST_CHANGES. Claude reviewer running |
+| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @a2f7a85 | 2 · review queued | built ✅ (118 tests, screenshots). Codex review waits for a slot |
+| ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @6c74a7d | 2 · review queued | built ✅ (55 tests). Proposals deferred (decision 0007). Claude review waits for a slot |
+| ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs | 1 · building | Docker, compose, CI, e2e, README, CONNECTORS.md |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-frontend built (a2f7a85), proposal → decision 0006 (HistoryDay.buff_kinds). ws-engine Codex review: REQUEST_CHANGES → fix r1 (Claude). ws-connectors-a Claude review launched. ws-connectors-b built (6c74a7d), proposals deferred (0007). ws-devops-docs launched.
 - ws-core review by Claude: REQUEST_CHANGES → fix r1 launched (Codex). ws-engine built (6466ba8) → Codex review launched; orchestrator integration trial (engine+connectors-a): REQUEST_CHANGES. Decisions 0004 (rules semantics) and 0005 (incomplete today) added to the contract.
 - ws-core built (231ac23). Claude review launched. Proposals event-cursor + demo-enablement accepted → contracts updated on main (20ee9a4, decision 0003). Repaired brew's libgit2/eza, which the llhttp upgrade had broken.
 - ws-connectors-a built (ae0be5a). ws-connectors-b launched in the freed slot. Orchestrator review: REQUEST_CHANGES (mock backfill gap, periodic short nights). Proposal wakatime-auth accepted (decision 0002).
@@ -31,4 +32,6 @@ _none_
 - [0003](decisions/0003-core-proposals.md): events cursor, demo auto mode
 - [0004](decisions/0004-rules-semantics.md): rules semantics §7.1
 - [0005](decisions/0005-incomplete-today.md): incomplete current day
+- [0006](decisions/0006-history-buff-kinds.md): HistoryDay.buff_kinds
+- [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
 - [ADR 0001](../docs/ADR/0001-architecture-baseline.md): architecture baseline
