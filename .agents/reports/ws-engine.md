@@ -150,3 +150,57 @@ $ gitleaks detect --no-banner --redact
 INF no leaks found
 ```
 (168 = 14 existing contract tests + 154 engine tests; no frontend changes.)
+
+---
+
+## Fix round 1 (after reviews by Codex and the orchestrator)
+
+Branch rebased onto `main` (contract files untouched, exactly as on main). The interrupted attempt's
+`wip/ws-engine-fix-r1` (0de0462) was reviewed, kept where sound, completed and re-committed as clean commits
+(`48b766a`, `85ea34b`, `375755b`, `65a82ac`); the "wip" commit itself is not on this branch.
+
+### Required fixes
+
+| # | Finding | Fix | Regression tests |
+|---|---|---|---|
+| 1 | Save/recompute race; "saved but not applied" looked like success | `save_rules` validates, then holds `db.lock` across `os.replace` **and** the rebuild, which applies exactly the saved text. A failed rebuild raises `RulesApplyError(RuntimeError)` with `rules saved but recompute failed: …` (never `RulesValidationError`, so core answers 500, not `valid=True`). | `test_save_rules_reports_saved_but_not_applied`, `test_concurrent_saves_do_not_interleave` (A paused inside its rebuild; B blocks before replacing the file; rebuilds apply Alpha then Bravo) |
+| 2 | dbt could run next to a live connection of the same thread (RLock reentrancy) | `lock_held_by_current_thread()` (uses `RLock._is_owned()`, the API `threading.Condition` relies on; fallback parses `owner=` from the lock's repr; unknown → False). `recompute()` inside `with db.connect()` returns `ok=False, error="recompute refused: …"` without running dbt; `save_rules()` there raises `RuntimeError("rules not saved: …")` and writes nothing. Other threads still just wait. | `test_recompute_inside_an_open_connection_is_refused`, `test_save_rules_inside_an_open_connection_writes_nothing`, `test_recompute_from_another_thread_waits_for_the_lock`, `test_lock_held_by_current_thread`, `…_fallback_uses_repr` |
+| 3 | Validation raised / accepted loose types / repeated `<<` | Constructor crashes (`!!int nope`, `!!binary`, …) become `yaml: line N: cannot read …`; timestamps are kept as text (no date ever needed), so unquoted `2026-02-30` is a string; unpaired surrogates are a `yaml: line N` error; `parse_rules` maps any unexpected exception to a `RulesValidationError`. Models use pydantic `strict=True` (ints still accepted for floats), plus an explicit bool guard on `version`. A second `<<` in one mapping is a duplicate key. Aliased subtrees now use the same depth convention as inline ones (Codex minor). | `test_malformed_and_loosely_typed_scalars_are_errors` (11 cases), `test_unquoted_impossible_date_does_not_crash`, `test_unpaired_surrogate_is_an_error`, `test_repeated_merge_keys_are_rejected`, `test_single_merge_key_with_a_list_is_allowed`, `test_aliased_subtree_depth_matches_inline_depth`, `test_validation_never_raises` (13 hostile inputs) |
+| 4 | Day-specific reads were stale for days without rows | Reads go through one day view. Stored rows are used only for computed days whose "incomplete today" status is unchanged; days before tracking are the zero state (title by first match → "Novice" unless a `min_level: 1` non-`top_stat` title exists); any other day (after the last computed day, or yesterday's rows after midnight before the next recompute) is **evaluated on the fly** from the stored daily metrics and the snapshot rules, outside the lock, cached per (rules hash, computed_at, today, day). Streak current/active, buffs, modifiers, stat windows, quests and titles therefore follow §7.1 for any day. Far-future requests are evaluated up to a 400-day horizon and extrapolated (only streak runs can still change). | `test_day_after_last_computed_day_continues_streaks` (current=1 the next day), `test_future_day_buffs_and_modifiers_agree`, `test_title_on_a_day_before_tracking_uses_first_match`, `test_incomplete_today_is_reevaluated_after_midnight`, updated `test_future_day_carries_last_state_forward` |
+| 5 | Thresholds and leveling | `MAX_LEVEL = 1000` (matches the rules' caps): exact XP for the next level → that level with 0 into it. Level cost rounds half up (2.5 → 3) and is ≥ 1. `floor(value/per)` absorbs only float noise (relative 1e-12: `0.7+0.1` per `0.1` = 8, `0.9999999995` per 1 = 0); the cap (`daily_cap`, hard cap 10⁹ per rule-day) is applied before multiplying, `inf`/NaN handled, `per ≥ 1e-6`. `==`/`<=`/`>=` use relative 1e-9 (`1e-10 == 0` is false); `<`/`>` are strict. The evaluator keeps full precision (stat values, scores, deltas, achievement progress, titles); rounding happens only when rows are persisted/served. | `test_level_boundary_exact_xp_levels_up_with_zero_into_it`, `test_level_cost_rounds_half_up`, `test_xp_for_rule_precision_and_overflow` (8 cases), `test_compare_tolerance_is_relative_and_strict_ops_stay_strict` (12 cases), `test_stat_achievement_uses_unrounded_value` (79.998 does not unlock ≥ 80), `test_quest_and_buff_thresholds_use_tolerance`, `test_title_respects_min_level_and_falls_back_to_novice` |
+| 6 | Decision 0005 (incomplete today) | On the clock's current day, inputs without data are skipped whatever `missing` says (explanation: "No Workout data yet today → ignored until it arrives"); a stat with no data today is left out of today's window. Past days keep `missing`. After midnight the day is re-evaluated as a past day (see #4). | `test_today_inputs_without_data_are_skipped` (no morning sag, delta 0), `test_today_without_any_stat_data_keeps_the_previous_window`, `test_default_rules_stats_do_not_drop_in_the_morning` |
+| 7 | No morning buff | `config/rules.yaml`: `momentum` (yesterday's workout ≥ 30 min, `offset_days: 1` → STR ×1.05, VIT ×1.05). Header comment explains the incomplete-day rule. | `test_default_momentum_buff_is_active_in_the_morning_with_sleep_deprived` |
+| 8 | Decision 0006 | `game_buffs_daily` stores `kind`; `HistoryDay.buff_kinds` maps every id in `buffs` to `buff`/`debuff`. | `test_history_reports_buff_kinds` |
+
+### Optional: progression pacing
+`leveling.growth` 1.15 → **1.2** (documented in the file): level 10 at ~2,100 XP, level 20 at ~15,500, level 30 at ~98,000.
+At the demo's ~360 XP/day that is L24 after 90 days (was L29) and the top title (L30) after roughly 9 months instead of
+~3.5. The old comment's "level 10 at ~2,000 XP" was also wrong for 1.15 (1,678). The cookbook's "1.15 = each level costs 15%
+more" above remains a valid example; the default is now 1.2.
+
+### Not addressed (open)
+- **Core test incompatible with the real engine:** `tests/api/test_api.py::test_engine_connector_and_token_fallback`
+  (ws-core-owned) builds the app without an injected `game_service` and expects HTTP 503 "engine unavailable", which only
+  happens while `create_game_service` is the stub raising `NotImplementedError`. With the engine on this branch it returns
+  200, so this test fails on the rebased branch (and will on `integration` once both are merged) independent of this fix
+  round. Fix belongs to ws-core: inject `NullGameService()` (or a fake) in that test. I did not touch it (not my path).
+- Codex minor: custom kinds logged in two units on one day are summed under one unit. That is a catalogue/contract policy
+  question (units of `custom.*` kinds) for the contract owner; no change here.
+- On-the-fly day views cost one full evaluation (≈ the evaluate part of a warm recompute, well under 1 s for a year) the
+  first time a day without valid rows is read after each recompute; results are cached.
+
+### Final check run (fix round 1)
+
+```
+$ cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+All checks passed!
+39 files already formatted
+Success: no issues found in 26 source files
+FAILED tests/api/test_api.py::test_engine_connector_and_token_fallback   (ws-core test expecting the engine stub, see above)
+1 failed, 313 passed, 2 warnings
+$ uv run pytest tests/engine            -> 228 passed
+$ uv run pytest -s tests/engine/test_performance.py
+1 year: 100375 events, cold 2.12s, warm 0.70s
+$ gitleaks detect --no-banner --redact
+INF no leaks found
+```
