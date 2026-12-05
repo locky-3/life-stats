@@ -5,7 +5,7 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
 | ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | — |
-| ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @64b06cf | 2 · fix round 1 (relaunched) | Claude fixing 8 items; interrupted WIP kept on wip/ws-engine-fix-r1 |
+| ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @c1d9e2c | 2 · re-review r2 | Fix r1 done (8 items; 390 tests on rebased branch). Orchestrator r2: APPROVE. Codex re-review running |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 162 tests, gitleaks green. Follow-up queued (decision 0009) |
 | ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @3b50f79 | 2 · fix round 1 | Codex: REQUEST_CHANGES (6). Orchestrator: REQUEST_CHANGES (0006). Claude fixing |
 | ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @1e2a429 | 2 · fix round 1 | Claude: REQUEST_CHANGES (3). Orchestrator: REQUEST_CHANGES (+ Spotify local files). Codex fixing |
@@ -14,6 +14,7 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-engine fix r1 done; ws-core test assumed the engine stub → orchestrator test-only fix on main (decision 0010, a3560a4). Engine rebased (c1d9e2c), orchestrator trial: APPROVE; Codex re-review r2 launched.
 - ws-connectors-b Claude review: REQUEST_CHANGES (sleep split across awake gaps, import aborts on one bad record, Shortcuts double count); orchestrator adds Spotify local-file crash → fix r1 (Codex).
 - **ws-connectors-a merged** → integration → main (7d52052), pushed. Devops builder resumed. Decision 0009 (mock forced workout follow-up).
 - Claude usage limit hit (~17:xx); engine fix r1 + devops builder failed mid-run. After reset (18:20) relaunched: engine fix r1, connectors-a re-review r2, connectors-b review, frontend fix r1. Devops queued (4-agent cap). ws-connectors-a fix r1 done (0a9183c). Codex frontend review: REQUEST_CHANGES (6).
@@ -40,6 +41,7 @@ _none_
 - [0005](decisions/0005-incomplete-today.md): incomplete current day
 - [0006](decisions/0006-history-buff-kinds.md): HistoryDay.buff_kinds
 - [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
+- [0010](decisions/0010-core-test-engine-stub.md): core test vs engine stub
 - [0009](decisions/0009-mock-forced-workout.md): demo mock follow-up
 - [0008](decisions/0008-incremental-merge-gate.md): merge gate until e2e exists
 - [ADR 0001](../docs/ADR/0001-architecture-baseline.md): architecture baseline
