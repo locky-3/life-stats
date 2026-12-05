@@ -315,8 +315,9 @@ commit, pull_request, learning), FOCUS (deep_work, screen_time lower-is-better),
 7. **delta_7d** uses 0 for days before tracking started.
 8. **Day range:** from the first day with data through `max(today, last day with data)`. Data dated more
    than 31 days after today (bad device clocks) is ignored.
-9. **XP rules:** `floor(value / per) * xp` (negative values give 0), then `daily_cap`. The floor is exact (no
-   tolerance; e.g. compute with `Decimal`/`Fraction` from the float values): 99,999,999.99995 / 1 → 99,999,999.
+9. **XP rules:** `floor(value / per) * xp` (negative values give 0), then `daily_cap`. The floor uses a fixed
+   absolute epsilon on the quotient: `floor(value / per + 1e-9)` (decision 0011, amended) — so float sums like
+   0.7 + 0.1 with `per: 0.1` give 8, while 99,999,999.99995 / 1 still gives 99,999,999.
    **Numeric range (decision 0011):** `per` ≥ 1e-6; XP per rule per day ≤ 10^12 (larger results are clamped);
    level ≤ 1000 (a character at the cap shows level 1000 with `xp_into_level` = 0 and `xp_for_next_level` = 0);
    per-level cost is `round(base_xp * growth^(n-1))` computed exactly while ≤ 10^15, clamped above. These
