@@ -56,7 +56,8 @@ async def test_backfill_pages_and_incremental_updates() -> None:
 
     respx.get(f"{base}/{_SUMMARIES}").mock(side_effect=summaries)
     first = await connector(base).pull(None, {})
-    assert windows[0][0] == date(2026, 9, 8)
+    assert windows[0][1] == date(2026, 12, 6)
+    assert min(start for start, _ in windows) == date(2026, 9, 8)
     assert max(end - start for start, end in windows) <= timedelta(days=6)
     python, rust = first.events
     assert python.kind == "coding_time"
@@ -77,6 +78,42 @@ async def test_backfill_pages_and_incremental_updates() -> None:
         rust.source_event_id,
     ]
     assert second.events[0].value == 60
+
+
+@time_machine.travel(_NOW, tick=False)
+@pytest.mark.parametrize("status", [402, 403])
+@respx.mock
+async def test_backfill_shrinks_windows_when_newer_history_is_available(status: int) -> None:
+    earliest = date(2026, 12, 2)
+
+    def summaries(request: httpx.Request) -> httpx.Response:
+        start = date.fromisoformat(request.url.params["start"])
+        end = date.fromisoformat(request.url.params["end"])
+        if start < earliest or (end - start).days > 2:
+            return httpx.Response(status, json={"error": "Date range not allowed on the free plan"})
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    summary(str(start + timedelta(days=i)), "Python", 60)
+                    for i in range((end - start).days + 1)
+                ]
+            },
+        )
+
+    respx.get(f"{_BASE}/{_SUMMARIES}").mock(side_effect=summaries)
+    result = await connector().pull(None, {})
+    assert {event.source_event_id for event in result.events} == {
+        f"2026-12-{day:02}:Python" for day in range(2, 7)
+    }
+
+
+@time_machine.travel(_NOW, tick=False)
+@respx.mock
+async def test_range_denial_for_today_is_reported() -> None:
+    respx.get(f"{_BASE}/{_SUMMARIES}").respond(403, json={"error": "Date range not allowed"})
+    with pytest.raises(ConnectorError, match="requested date range"):
+        await connector().pull(None, {})
 
 
 @respx.mock

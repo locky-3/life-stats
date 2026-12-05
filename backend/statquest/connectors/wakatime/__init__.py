@@ -27,6 +27,15 @@ from statquest.contracts import (
 _DEFAULT_URL = "https://wakatime.com/api/v1"
 _SUMMARIES = "users/current/summaries"
 _DAY = timedelta(days=1)
+_RANGE_DENIAL = re.compile(
+    rb"\b(?:range|history)\b[^.]{0,100}\b(?:not allowed|not available|too (?:long|old)|upgrade|plan)\b"
+    rb"|\b(?:not allowed|not available|upgrade|plan)\b[^.]{0,100}\b(?:range|history)\b",
+    re.IGNORECASE,
+)
+
+
+class _DateRangeDenied(ConnectorError):
+    pass
 
 
 class _Range(BaseModel):
@@ -77,6 +86,8 @@ async def _get(
 
     if response.status_code == 401:
         raise ConnectorAuthError("WakaTime rejected the API key or access token")
+    if params is not None and response.status_code in {402, 403} and _RANGE_DENIAL.search(response.content):
+        raise _DateRangeDenied("WakaTime denied access to the requested date range")
     if response.status_code == 403:
         raise ConnectorAuthError("WakaTime denied permission to access this resource")
     if response.status_code == 429:
@@ -125,6 +136,28 @@ async def _summaries(
             raise ConnectorError("WakaTime returned an invalid pagination link")
         seen.add(url)
         response = await _get(client, url)
+
+
+async def _available_summaries(
+    client: httpx.AsyncClient, earliest: date, today: date, zone: ZoneInfo
+) -> AsyncGenerator[tuple[date, _Summary]]:
+    end = today
+    span = timedelta(days=6)
+    while earliest <= end:
+        start = max(earliest, end - span)
+        try:
+            async with aclosing(_summaries(client, start, end, zone)) as summaries:
+                async for item in summaries:
+                    yield item
+        except _DateRangeDenied:
+            if start < end:
+                span = (end - start) - _DAY
+                continue
+            if end == today:
+                raise
+            # The provider accepted newer windows but even this older single day is unavailable.
+            return
+        end = start - _DAY
 
 
 class WakaTimeConnector(Connector):
@@ -178,33 +211,35 @@ class WakaTimeConnector(Connector):
     async def pull(self, since: datetime | None, state: dict[str, Any]) -> PullResult:
         zone = self._timezone()
         today = datetime.now(zone).date()
-        start = today - timedelta(days=89) if since is None else today - _DAY
+        earliest = today - timedelta(days=89)
+        if since is not None:
+            earliest = max(earliest, min(today, since.astimezone(zone).date()) - _DAY)
         events: dict[str, Event] = {}
 
-        async with self._client() as client:
-            while start <= today:
-                end = min(start + timedelta(days=6), today)
-                async for day, summary in _summaries(client, start, end, zone):
-                    project = summary.project
-                    if project is None and len(summary.projects) == 1:
-                        project = summary.projects[0].name
-                    stamp = datetime.combine(day, time(), tzinfo=zone)
-                    for language in summary.languages:
-                        identifier = f"{day}:{language.name}"
-                        attributes: dict[str, AttributeValue] = {"language": language.name}
-                        name = language.project or project
-                        if name:
-                            attributes["project"] = name
-                        events[identifier] = Event(
-                            source=self.id,
-                            source_event_id=identifier,
-                            kind="coding_time",
-                            ts=stamp,
-                            value=language.total_seconds / 60,
-                            unit="minutes",
-                            attributes=attributes,
-                        )
-                start = end + _DAY
+        async with (
+            self._client() as client,
+            aclosing(_available_summaries(client, earliest, today, zone)) as summaries,
+        ):
+            async for day, summary in summaries:
+                project = summary.project
+                if project is None and len(summary.projects) == 1:
+                    project = summary.projects[0].name
+                stamp = datetime.combine(day, time(), tzinfo=zone)
+                for language in summary.languages:
+                    identifier = f"{day}:{language.name}"
+                    attributes: dict[str, AttributeValue] = {"language": language.name}
+                    name = language.project or project
+                    if name:
+                        attributes["project"] = name
+                    events[identifier] = Event(
+                        source=self.id,
+                        source_event_id=identifier,
+                        kind="coding_time",
+                        ts=stamp,
+                        value=language.total_seconds / 60,
+                        unit="minutes",
+                        attributes=attributes,
+                    )
         return PullResult(list(events.values()))
 
 
