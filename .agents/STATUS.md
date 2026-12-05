@@ -1,6 +1,6 @@
 # Status board
 
-_Last updated: 2026-12-05 local release._
+_Last updated: 2026-12-06 macOS client merged._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
@@ -10,6 +10,8 @@ _Last updated: 2026-12-05 local release._
 | ws-frontend | Claude Opus; Codex takeover | integration | 3 · integrated | Final timestamp correction independently rechecked and approved. |
 | ws-connectors-b | Codex / Claude review | main @2a94d89 | 3 · merged | Claude and orchestrator approved. |
 | ws-devops-docs | Claude Opus; Codex takeover | integration | 3 · integrated | Three review rounds complete. Codex and orchestrator approved. |
+| macos-backend | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Desktop reads (CONTRACTS §11, decision 0013). Claude r2 APPROVE + orchestrator. |
+| macos-app | Claude Opus 5.5 / Codex gpt-6.2-sol review | main | 3 · merged | Native SwiftUI client. Codex r3 REQUEST_CHANGES (sync deadline) → merged by decision 0014; follow-up queued. |
 
 The combined candidate (including the pending demo cleanup) passed 513 backend tests, 178 frontend tests,
 14 script tests, 11 Playwright tests, lint, type checks, the production build and Gitleaks. Playwright passed
@@ -23,6 +25,7 @@ The same clone booted a default demo on localhost and produced a character with 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- **macOS client merged** (2026-12-06): macos-backend (Codex; Claude Sonnet r1 REQUEST_CHANGES → r2 APPROVE) and macos-app (Claude Opus; Codex r1/r2/r3 REQUEST_CHANGES → decision 0014). Integration gate: 563 backend tests, 57 Swift checks, release build, signed .app, gitleaks. Docker smoke of the app not run (Colima down).
 - Codex took over outstanding Opus fixes after the rate limit. A disposable candidate combines engine, frontend, DevOps and demo cleanup for full local testing while reviews proceed. No push.
 - ws-engine fix r2 done (6b0009b, 486 tests). Exact floor gave 0.7+0.1 per 0.1 → 7; decision 0011 amended to floor(q + 1e-9) (9f2a413) → fix r2b (Claude).
 - ws-frontend fix r2 done (a858804) → orchestrator APPROVE, Codex re-review r3 (final) launched.
@@ -58,6 +61,8 @@ _none_
 - [0004](decisions/0004-rules-semantics.md): rules semantics §7.1
 - [0005](decisions/0005-incomplete-today.md): incomplete current day
 - [0006](decisions/0006-history-buff-kinds.md): HistoryDay.buff_kinds
+- [0013](decisions/0013-desktop-reads.md): desktop reads for the macOS client
+- [0014](decisions/0014-macos-app-merge-after-round-3.md): merge macos-app after round 3 with follow-up
 - [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
 - [0012](decisions/0012-demo-data-cleanup.md): demo cleanup when demo turns off
 - [0011](decisions/0011-engine-numeric-range.md): engine numeric range
