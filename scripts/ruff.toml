@@ -1,0 +1,8 @@
+# Use the backend's lint rules for the helper scripts too.
+extend = "../backend/pyproject.toml"
+
+[lint.per-file-ignores]
+"tests/**" = ["S", "PTH"]
+
+[lint.isort]
+known-first-party = ["statquest"]
