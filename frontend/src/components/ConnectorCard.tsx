@@ -3,11 +3,18 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, errorMessage } from "../api/client";
 import { queryKeys, useConnectorRuns, useInvalidateGame, useSyncConnector } from "../api/hooks";
 import type { ConnectorInfo, PushAccepted } from "../api/types";
-import { absoluteUrl, curlExample } from "../lib/connectors";
+import { absoluteUrl, curlExample, docsHref } from "../lib/connectors";
 import { formatBytes, formatDuration, formatNumber, formatRelative } from "../lib/format";
 import { CopyButton } from "./CopyButton";
 import { BookIcon, CheckIcon, CrossIcon, RefreshIcon, UploadIcon } from "./Icons";
 import { ProgressBar } from "./ProgressBar";
+
+const PUSH_HINT: Record<string, string> = {
+  webhook: 'Body: {"events": [...]} with kind, value and optional unit, ts, end_ts.',
+  manual: "Body: one entry with the same fields as the manual entry form (kind, value, unit, ts, note).",
+  apple_health:
+    "Body: iOS Shortcuts samples with type (a metric kind), value in its canonical unit, start and end.",
+};
 
 const STATUS: Record<string, { label: string; className: string }> = {
   ok: { label: "Healthy", className: "border-buff/40 bg-buff-deep/40 text-buff" },
@@ -193,7 +200,8 @@ export function ConnectorCard({ connector: c }: { connector: ConnectorInfo }) {
   const status = statusOf(c);
   const pushUrl = c.push_url ? absoluteUrl(c.push_url) : null;
   const canSync = c.enabled && c.modes.includes("pull");
-  const docsIsUrl = c.docs_url ? /^https?:\/\//.test(c.docs_url) : false;
+  const docsLink = docsHref(c.docs_url);
+  const curl = pushUrl ? curlExample(pushUrl, c.id) : null;
 
   return (
     <article
@@ -294,7 +302,7 @@ export function ConnectorCard({ connector: c }: { connector: ConnectorInfo }) {
         </div>
       ) : null}
 
-      {pushUrl ? (
+      {pushUrl && curl ? (
         <div>
           <p className="mb-1 text-xs font-semibold tracking-wide text-ink-soft uppercase">Push endpoint</p>
           <div className="flex items-center gap-2 rounded-lg bg-night/60 p-2">
@@ -307,11 +315,15 @@ export function ConnectorCard({ connector: c }: { connector: ConnectorInfo }) {
             <CopyButton text={pushUrl} label="push URL" />
           </div>
           <div className="mt-2 flex items-start gap-2 rounded-lg bg-night/60 p-2">
-            <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-[0.7rem] leading-relaxed text-ink-soft">
-              {curlExample(pushUrl)}
+            <pre
+              className="min-w-0 flex-1 overflow-x-auto font-mono text-[0.7rem] leading-relaxed text-ink-soft"
+              data-testid={`connector-curl-${c.id}`}
+            >
+              {curl}
             </pre>
-            <CopyButton text={curlExample(pushUrl)} label="curl example" />
+            <CopyButton text={curl} label="curl example" />
           </div>
+          {PUSH_HINT[c.id] ? <p className="mt-1 text-xs text-muted">{PUSH_HINT[c.id]}</p> : null}
           <p className="mt-1 text-xs text-muted">
             Requires <code className="font-mono">STATQUEST_WEBHOOK_TOKEN</code> in{" "}
             <code className="font-mono">.env</code>; send it as a Bearer token.
@@ -338,8 +350,15 @@ export function ConnectorCard({ connector: c }: { connector: ConnectorInfo }) {
             </button>
           ) : null}
           {c.docs_url ? (
-            docsIsUrl ? (
-              <a href={c.docs_url} target="_blank" rel="noreferrer noopener" className="btn btn-ghost btn-sm">
+            docsLink ? (
+              <a
+                href={docsLink}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="btn btn-ghost btn-sm"
+                data-testid={`connector-docs-${c.id}`}
+                aria-label={`${c.display_name} documentation (opens in a new tab)`}
+              >
                 <BookIcon /> Docs
               </a>
             ) : (

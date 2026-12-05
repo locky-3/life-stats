@@ -56,6 +56,37 @@ describe("Connectors (/connectors)", () => {
     expect(webhook).toHaveTextContent("Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN");
   });
 
+  it("shows a connector-specific push example for webhook, manual and Apple Health", async () => {
+    renderRoute("/connectors");
+    await screen.findByTestId("connector-webhook");
+    const body = (id: string) => {
+      const text = screen.getByTestId("connector-curl-" + id).textContent ?? "";
+      return JSON.parse(/-d '(.*)'$/m.exec(text)![1]!) as Record<string, unknown>;
+    };
+    expect(body("webhook")).toHaveProperty("events");
+    expect(body("manual")).toMatchObject({ kind: "mood", value: 4 });
+    expect(body("manual")).not.toHaveProperty("events");
+    expect(body("apple_health")).toHaveProperty("samples");
+    expect(body("apple_health")).not.toHaveProperty("events");
+    expect(screen.getByTestId("connector-curl-manual")).toHaveTextContent("/api/v1/connectors/manual/push");
+  });
+
+  it("links every connector's docs (repo-relative paths become real URLs)", async () => {
+    renderRoute("/connectors");
+    await screen.findByTestId("connector-webhook");
+    const cards = screen.getAllByTestId(/^connector-[a-z_]+$/);
+    expect(cards.length).toBeGreaterThanOrEqual(9);
+    for (const card of cards) {
+      const id = card.dataset.testid!.replace(/^connector-/, "");
+      const link = within(card).getByTestId("connector-docs-" + id);
+      const href = link.getAttribute("href") ?? "";
+      expect(href.startsWith("https://")).toBe(true);
+      expect(href.endsWith("/docs/connectors/" + id + ".md")).toBe(true);
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", expect.stringContaining("noopener"));
+    }
+  });
+
   it("loads recent runs when expanded", async () => {
     renderRoute("/connectors");
     const card = await screen.findByTestId("connector-strava");

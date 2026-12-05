@@ -1035,7 +1035,7 @@ export function initialConnectors(nowIso: (minutesAgo: number) => string): Conne
       last_status: "ok",
       last_error: null,
       events_total: 37,
-      push_url: null,
+      push_url: "/api/v1/connectors/manual/push",
       docs_url: "docs/connectors/manual.md",
     },
     {
