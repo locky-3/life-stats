@@ -7,13 +7,14 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 | ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | Follow-up queued: demo cleanup (decision 0012) |
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @929022b | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (5; #5 narrowed by decision 0011). Orchestrator r2: APPROVE (superseded by Codex findings). Claude fixing |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Follow-up 9d1fbcf: fix r1 done, orchestrator APPROVE (r2), Claude re-review running |
-| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @44718c9 | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (503 notice hidden during retry; mock manual ts; mock cursor Unicode). Claude fixing |
+| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @a858804 | 2 · re-review r3 (final) | Fix r2 done (172 tests). Orchestrator APPROVE. Codex final re-review running |
 | ws-connectors-b | Codex / gpt-6.2-sol (high) | main @2a94d89 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 221 tests, gitleaks green |
 | ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @d5b4bd8 | 2 · review | Built ✅ (trial: 449 backend + 152 frontend tests, docker build, e2e 11/11). Codex review running |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-frontend fix r2 done (a858804) → orchestrator APPROVE, Codex re-review r3 (final) launched.
 - connectors-a follow-up: Claude REQUEST_CHANGES (install-day short night overwritten by 2nd pull) → Codex fix r1 (9d1fbcf) → orchestrator r2 APPROVE, Claude re-review r2 running.
 - ws-devops-docs built (d5b4bd8; local trial e2e 11/11) → Codex review launched. Proposal demo-data-cleanup accepted (decision 0012, contract §4 amended); ws-core follow-up queued.
 - ws-frontend Codex r2: REQUEST_CHANGES (3) → fix r2 (Claude). Connectors-a follow-up 0009 launched (Codex).

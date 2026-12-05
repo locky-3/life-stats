@@ -21,3 +21,14 @@ Full checks are re-run by the Codex reviewer.
 
 VERDICT: REQUEST_CHANGES
 1. Rebase on main and implement decision 0006 (`buff_kinds`) in fixtures + the history timeline, with a test.
+
+---
+
+# Round 2 (orchestrator) — head a858804
+
+My only required fix (decision 0006) is in: fixtures fill `buff_kinds`, the history timeline and breakdown chart
+colour buffs/debuffs from it, and the test uses effects not active today so the colour can only come from
+`buff_kinds` (also verified by Codex round 2). `types.ts` is byte-identical to main. Remaining Codex round-2 items
+are being re-reviewed by Codex (round 3).
+
+VERDICT: APPROVE
