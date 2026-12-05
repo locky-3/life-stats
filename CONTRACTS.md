@@ -317,6 +317,10 @@ commit, pull_request, learning), FOCUS (deep_work, screen_time lower-is-better),
 11. **Validation limits:** text ≤ 200 KB, nesting ≤ 24 levels (after alias expansion), ≤ 50,000 nodes after
     alias expansion, no recursive aliases, no duplicate keys, list caps per section (e.g. ≤ 32 stats).
 
+12. **Incomplete current day** (decision 0005): for the current local day only, a stat input without data yet is
+    treated as `missing: skip`, whatever is configured, and if none of a stat's inputs has data yet, today is left out of
+    that stat's window (its value is the window over the previous days). Past days use the configured `missing`.
+
 ## 8. Frontend contract
 
 * Talks only to `/api/v1` using `frontend/src/api/types.ts`. In dev, Vite proxies `/api` → `http://127.0.0.1:8000`.
