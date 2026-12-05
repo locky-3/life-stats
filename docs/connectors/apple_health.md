@@ -23,37 +23,56 @@ the uncompressed XML at 8 GiB and the ZIP compression ratio at 250:1. Upload
 the bare XML if the archive exceeds the compression-ratio limit and the bare
 file fits the configured upload limit. The parser accepts Apple's internal
 DTD declarations and rejects entity declarations and external references.
+The importer skips individual supported records with invalid dates, quantities,
+or units. When this happens, the server logs the number skipped without including
+record contents. Large bare XML imports may briefly slow down the app.
 
 Step, distance, and energy records go into local-hour buckets by sample start
 time, using `STATQUEST_TIMEZONE`. For each health record type and hour, Statquest
 adds up each source/device model's values and keeps the largest total. This
 avoids adding Watch and iPhone estimates for the same hour. It can miss activity
 recorded across devices in different parts of an hour. Walking and cycling
-distance use separate buckets. Overlapping or adjacent asleep segments merge,
-and awake and In Bed segments are skipped. A later export with changed
-sleep-session boundaries can produce a new session ID.
+distance use separate buckets. The importer groups asleep segments into one
+session when they overlap or the gap is at most two hours. Only the time covered
+by asleep segments counts, with overlaps counted once. The entire session
+counts toward the local day of its last asleep segment's end. Longer gaps start
+a separate session. A later export with changed sleep-session boundaries can
+produce a new session ID.
 
 ## Send steps from iOS Shortcuts
 
 1. Set a private `STATQUEST_WEBHOOK_TOKEN` in the server's environment and
    restart Statquest. Use a Statquest URL your iPhone can reach.
-2. In Shortcuts, add **Find Health Samples** (called **Get Health Samples** on
-   some versions). Choose Steps, set your date filter, and grant Health access.
-3. Add **Repeat with Each**. Inside it, use **Get Details of Health Sample**
-   for Value, Start Date, and End Date. Use **Format Date** with ISO 8601 for
-   each date, then build a **Dictionary** with `type` set to `steps`, `value` set
-   to the numeric count, and `start` and `end` set to the formatted dates.
-   Use the repeat results as the list of dictionaries.
+2. Set the period to yesterday using the start of yesterday as `start` and
+   the start of today as `end`. Use the same time zone as
+   `STATQUEST_TIMEZONE` for daily totals. Add **Find Health Samples**, choose
+   Steps, filter Start Date to yesterday, and grant Health access. Add a
+   **Source** filter for one device, such as your Apple Watch. Summing samples
+   from both the iPhone and the Watch can count the same steps twice.
+3. Use **Get Details of Health Sample** to extract the values and **Calculate
+   Statistics** with **Sum** to produce one number for the day. A single-source
+   total only covers activity recorded by that device. To use the combined
+   daily total shown in the Health app, use **Ask for Input** to enter that
+   number in place of the sample query and sum. Format the period boundaries
+   as ISO 8601 with offsets. Build one **Dictionary** with `type` set to
+   `steps`, `value` set to the total, `start` and `end` set to those
+   boundaries, and `aggregate` set to the Boolean `true`.
 4. Add **Get Contents of URL** for
    `https://<your-statquest-host>/api/v1/connectors/apple_health/push`. Set
    the method to POST, add the header `Authorization: Bearer <your token>`,
-   and choose JSON as the request body. Set the `samples` field to the repeat
-   results array. A one-sample request looks like this:
+   and choose JSON as the request body. Set `samples` to an array containing
+   the dictionary.
 
    ```json
    {
      "samples": [
-       {"type": "steps", "value": 1234, "start": "2025-02-02T08:00:00+01:00", "end": "2025-02-02T09:00:00+01:00"}
+       {
+         "type": "steps",
+         "value": 1234,
+         "start": "2025-02-02T00:00:00+01:00",
+         "end": "2025-02-03T00:00:00+01:00",
+         "aggregate": true
+       }
      ]
    }
    ```
@@ -64,8 +83,14 @@ sleep-session boundaries can produce a new session ID.
    HTTP 400. Each request can contain up to 5 MiB of JSON.
 
 Shortcuts values use the canonical units listed by `/api/v1/metric-kinds`.
-Repeated identical Shortcuts samples share an ID. Use distinct time ranges for
-XML imports and Shortcut pushes if they include the same measurements.
+Use finite, nonnegative values, mood scores from 1 to 5, and humidity from
+0 to 100 percent. Temperature may be negative down to −273.15 °C.
+Send one aggregate per metric per period. Resending an aggregate with the
+same metric and boundaries replaces its value. This also works for distance
+or active energy after conversion to meters or kcal. Individual samples
+without `aggregate` are deduplicated by metric, interval, and value. If you
+switch from raw samples to period totals, start with a period you have never
+pushed or imported for that metric.
 
 ## Privacy
 
@@ -74,4 +99,6 @@ token, and DuckDB backups private. The importer stores normalized events,
 with workout sport as the only XML-derived event attribute.
 
 [Export Health data](https://support.apple.com/en-me/guide/iphone/iph5ede58c3d/ios) ·
+[Health data source priority](https://support.apple.com/en-us/108779) ·
+[Find and Filter actions](https://support.apple.com/guide/shortcuts/intro-to-find-and-filter-actions-apd3c845e881/ios) ·
 [Set up an API request in Shortcuts](https://support.apple.com/en-lk/guide/shortcuts/apd58d46713f/ios)

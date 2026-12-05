@@ -1,8 +1,4 @@
-"""Regression tests added by the ws-connectors-b review (claude).
-
-Each test is `xfail(strict=True)`: it documents a defect in the current implementation and
-will start failing (XPASS) once the defect is fixed, at which point the marker must be removed.
-"""
+"""Regression tests from the ws-connectors-b review."""
 
 from datetime import date
 from zoneinfo import ZoneInfo
@@ -38,11 +34,6 @@ def _write(tmp_path, body: str):
     return path
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review/claude #1: a short Awake bout before midnight splits one night into two sleep "
-    "sessions, so part of the night is anchored to the day you went to bed (CONTRACTS §3.1).",
-)
 async def test_night_with_awake_bout_before_midnight_counts_toward_wake_day(tmp_path):
     body = "".join(
         SLEEP.format(value=value, start=start, end=end)
@@ -55,6 +46,7 @@ async def test_night_with_awake_bout_before_midnight_counts_toward_wake_day(tmp_
     health = CONNECTOR(ConnectorSettings({}, timezone=TZ))
     events = await health.handle_push(PushPayload("application/xml", {}, file_path=_write(tmp_path, body)))
 
+    assert len(events) == 1
     tz = ZoneInfo(TZ)
     per_day: dict[date, float] = {}
     for event in events:
@@ -65,16 +57,55 @@ async def test_night_with_awake_bout_before_midnight_counts_toward_wake_day(tmp_
     assert per_day == {date(2025, 2, 2): 495}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review/claude #2: one record with an unsupported unit (here 'Cal', HKUnit.largeCalorie) "
-    "raises KeyError and aborts the whole import with PayloadError instead of skipping/converting it.",
-)
-async def test_one_unsupported_unit_does_not_abort_the_whole_import(tmp_path):
-    body = STEPS + (
-        '  <Record type="HKQuantityTypeIdentifierActiveEnergyBurned" sourceName="Fake App" unit="Cal" '
-        'value="12.5" startDate="2025-02-02 09:00:00 +0100" endDate="2025-02-02 09:10:00 +0100"/>\n'
+async def test_sleep_gap_limit_is_inclusive(tmp_path):
+    body = "".join(
+        SLEEP.format(value="AsleepCore", start=start, end=end)
+        for start, end in [
+            ("2025-02-01 22:00:00 +0100", "2025-02-02 02:00:00 +0100"),
+            ("2025-02-02 04:00:00 +0100", "2025-02-02 07:00:00 +0100"),
+            ("2025-02-02 09:00:01 +0100", "2025-02-02 09:15:01 +0100"),
+        ]
     )
     health = CONNECTOR(ConnectorSettings({}, timezone=TZ))
     events = await health.handle_push(PushPayload("application/xml", {}, file_path=_write(tmp_path, body)))
-    assert ("steps", 500) in [(event.kind, event.value) for event in events]
+    assert [event.value for event in events] == [420, 15]
+    assert events[0].end_ts is not None
+    assert events[0].end_ts.astimezone(ZoneInfo(TZ)).hour == 7
+
+
+async def test_one_unsupported_unit_does_not_abort_the_whole_import(tmp_path, caplog):
+    body = "".join(
+        [
+            STEPS.replace('unit="count"', 'unit="unknown-unit"'),
+            STEPS.replace('value="500"', 'value="not-a-number"'),
+            STEPS.replace('endDate="2025-02-02 09:10', 'endDate="2025-02-02 08:10'),
+            STEPS.replace('value="500"', 'value="inf"'),
+            STEPS,
+        ]
+    )
+    health = CONNECTOR(ConnectorSettings({}, timezone=TZ))
+    events = await health.handle_push(PushPayload("application/xml", {}, file_path=_write(tmp_path, body)))
+    assert [(event.kind, event.value) for event in events] == [("steps", 500)]
+    assert caplog.messages == ["Apple Health export skipped 4 malformed records"]
+
+
+async def test_export_converts_calories_and_yards(tmp_path, caplog):
+    record = (
+        '  <Record type="HKQuantityTypeIdentifier{kind}" sourceName="Fake App" unit="{unit}" '
+        'value="{value}" startDate="2025-02-02 09:00:00 +0100" endDate="2025-02-02 09:10:00 +0100"/>\n'
+    )
+    body = "".join(
+        record.format(kind=kind, unit=unit, value=value)
+        for kind, unit, value in [
+            ("ActiveEnergyBurned", "Cal", 12.5),
+            ("ActiveEnergyBurned", "cal", 500),
+            ("DistanceWalkingRunning", "yd", 100),
+        ]
+    )
+    health = CONNECTOR(ConnectorSettings({}, timezone=TZ))
+    events = await health.handle_push(PushPayload("application/xml", {}, file_path=_write(tmp_path, body)))
+    assert [(event.kind, event.value, event.unit) for event in events] == [
+        ("active_energy", 13, "kcal"),
+        ("distance", pytest.approx(91.44), "meters"),
+    ]
+    assert not caplog.messages
