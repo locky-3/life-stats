@@ -233,3 +233,29 @@ async def test_backfill_has_occasional_clustered_extremes_and_a_gradual_fitness_
 def test_bad_timezone_is_a_configuration_error() -> None:
     with pytest.raises(ConnectorConfigError, match="timezone"):
         CONNECTOR(ConnectorSettings({}, timezone="Invalid/Timezone"))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="review ws-connectors-a-followup by claude: the first-sync short night is overwritten by the "
+    "seeded night on the next scheduled pull, so the sleep_deprived debuff disappears minutes after install",
+)
+@pytest.mark.parametrize("day", [1, 8, 15, 22])
+async def test_install_day_short_night_survives_the_next_scheduled_pull(day: int) -> None:
+    zone = ZoneInfo("Europe/Warsaw")
+    installed = datetime(2026, 10, day, 14, tzinfo=zone)
+    connector = CONNECTOR(ConnectorSettings({}, timezone=zone.key))
+    with time_machine.travel(installed, tick=False) as clock:
+        first = await connector.pull(None, {})
+        stored = {(event.source, event.source_event_id): event for event in first.events}
+        clock.move_to(installed + timedelta(minutes=15))
+        later = await connector.pull(installed, first.state)
+        stored.update(((event.source, event.source_event_id), event) for event in later.events)
+    [last_night] = [
+        event
+        for event in stored.values()
+        if event.kind == "sleep"
+        and event.end_ts is not None
+        and event.end_ts.astimezone(zone).date() == installed.date()
+    ]
+    assert last_night.value < 360
