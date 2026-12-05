@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1.7
 #
 # Statquest: one image, one port. The SPA is built in a node stage and served by FastAPI.
+# Works with the classic builder as well as BuildKit (no cache mounts on purpose).
 #   docker compose up --build        -> http://localhost:8080 (demo mode without .env)
 #
 # Layout inside the image (the paths matter, see notes below):
@@ -23,7 +23,7 @@ FROM ${NODE_IMAGE} AS frontend
 WORKDIR /src/frontend
 ENV CI=1 NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false
 COPY frontend/package.json frontend/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci
+RUN npm ci
 COPY frontend/ ./
 # The type contract lives in frontend/src/api/types.ts and is part of the copy above.
 RUN npm run build
@@ -39,15 +39,13 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app/backend
 # Dependencies first (cached layer), then the project itself.
 COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-dev --no-install-project --no-cache
 COPY backend/statquest ./statquest
 COPY backend/dbt ./dbt
 # Editable install (uv's default): the .pth points at /app/backend, so
 # `statquest/engine/dbt_runner.py` resolves `parents[2] / "dbt"` to /app/backend/dbt.
 # The dbt project uses no packages, so there is no `dbt deps` step to pre-compile.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev \
+RUN uv sync --locked --no-dev --no-cache \
  && rm -rf dbt/target dbt/logs dbt/dbt_packages \
  && /app/.venv/bin/python -c "import statquest.main, dbt.cli.main"
 
