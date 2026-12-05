@@ -1,0 +1,9 @@
+# Review of ws-connectors-a-followup by orchestrator — head e9b9afc
+
+Decision 0009 follow-up. Author checks: ruff/format/mypy/gitleaks green, 224 tests. Author's 30-day hourly simulation
+and a fresh backfill both give workouts on the same 12/30 days (was 30/30 vs 17/30).
+
+Own check (fresh first pull, Europe/Warsaw): last night 22:21 → 04:00 = 339 min (< 6 h, a real night, anchored to
+today), yesterday's workout 51 min, no event ends in the future. Diff: 6 files, within ws-connectors-a paths.
+
+VERDICT: APPROVE
