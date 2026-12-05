@@ -6,14 +6,15 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 |---|---|---|---|---|
 | ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | — |
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @929022b | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (5; #5 narrowed by decision 0011). Orchestrator r2: APPROVE (superseded by Codex findings). Claude fixing |
-| ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 162 tests, gitleaks green. Follow-up queued (decision 0009) |
-| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @d5eba25 | 2 · re-review r2 | Fix r1 done (7 items, 152 tests, layout + bundle checks). Codex re-review running |
+| ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Follow-up 0009 (Codex) building on feat/ws-connectors-a-followup |
+| ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @44718c9 | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (503 notice hidden during retry; mock manual ts; mock cursor Unicode). Claude fixing |
 | ws-connectors-b | Codex / gpt-6.2-sol (high) | main @2a94d89 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 221 tests, gitleaks green |
 | ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @527850a | 1 · building (resumed) | Continue from partial: CI, e2e, Makefile, README, CONNECTORS.md |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-frontend Codex r2: REQUEST_CHANGES (3) → fix r2 (Claude). Connectors-a follow-up 0009 launched (Codex).
 - **ws-connectors-b merged** → integration → main (2a94d89), pushed. ws-frontend fix r1 done (d5eba25) → Codex re-review r2 launched.
 - ws-engine Codex r2: REQUEST_CHANGES (1-day window morning reset, stale fallback cache across failed rebuild, history vs day-read mismatch after midnight, float version, numeric edges). Decision 0011 narrows numeric edges → contract §7.1 9–10 amended (297d0cb). Fix r2 launched (Claude).
 - ws-connectors-b fix r1 done (372c332, green) → Claude re-review r2 launched.
