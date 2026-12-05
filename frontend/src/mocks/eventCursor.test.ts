@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import { getResponse } from "msw";
 import type { EventOut, EventsPage } from "../api/types";
 import { createHandlers, createMockState } from "./handlers";
-import { decodeEventCursor, encodeEventCursor, instantMicros } from "./eventCursor";
+import {
+  compareText,
+  decodeEventCursor,
+  encodeEventCursor,
+  formatInstant,
+  instantMicros,
+  parseInstant,
+} from "./eventCursor";
 
 const ev = (id: string, ts: string, source = "manual"): EventOut => ({
   source,
@@ -135,5 +142,181 @@ describe("mock GET /events paging (CONTRACTS §4, decision 0003)", () => {
   it("round-trips non-ASCII ids through the cursor", () => {
     const e = ev("zażółć/ü", "2026-12-05T09:00:00+05:30");
     expect(decodeEventCursor(encodeEventCursor(e))).toEqual([instantMicros(e.ts), "manual", "zażółć/ü"]);
+  });
+
+  describe("Unicode ids (code point length and DuckDB's UTF-8 byte order)", () => {
+    const TS = "2026-12-05T09:00:00Z";
+    const LONG_EMOJI = "\u{1F600}".repeat(129); // 129 characters, 258 UTF-16 code units
+    // Same instant and source, so the id alone decides the order: descending by code point.
+    const IDS_DESC = [
+      "\u{F0000}x", // supplementary private use (surrogate pair)
+      LONG_EMOJI, // U+1F600 (surrogate pair)
+      "\uFFFD",
+      "\uE000", // BMP private use: above any surrogate as a UTF-16 unit, below U+1F600 as a code point
+      "\u00E9",
+      "z",
+    ];
+
+    it("compares like UTF-8 bytes, not UTF-16 code units", () => {
+      const utf8 = (t: string) => new TextEncoder().encode(t);
+      const byteOrder = (a: string, b: string) => {
+        const x = utf8(a);
+        const y = utf8(b);
+        for (let i = 0; i < Math.min(x.length, y.length); i++)
+          if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1;
+        return Math.sign(x.length - y.length);
+      };
+      const sample = [...IDS_DESC, "", "a", "ab", "\u{1F600}", "\u{1F600}a", "\uE000\u{1F600}", "\uD7FF"];
+      for (const a of sample) for (const b of sample) expect(compareText(a, b)).toBe(byteOrder(a, b));
+      expect(compareText("\u{1F600}", "\uE000")).toBe(1);
+      expect("\u{1F600}" < "\uE000").toBe(true); // the UTF-16 order the mock must not use
+    });
+
+    it.each([1, 2, 4])(
+      "pages exact ids across boundaries in the backend's order (limit %i)",
+      async (limit) => {
+        const { call } = setup(
+          [...IDS_DESC].reverse().map((id) => ev(id, TS)), // inserted in the opposite order
+        );
+        const pages = await pageAll(call, "", limit);
+        expect(pages.flat()).toEqual(IDS_DESC);
+        expect(pages.slice(0, -1).every((p) => p.length === limit)).toBe(true);
+      },
+    );
+
+    it("accepts a cursor it emitted for a 129-emoji id (limit 1)", async () => {
+      const { call } = setup([ev(LONG_EMOJI, "2026-12-05T10:00:00Z"), ev("\uE000", TS)]);
+      const first = await call("limit=1");
+      expect(first.body.items.map((e) => e.source_event_id)).toEqual([LONG_EMOJI]);
+      expect(decodeEventCursor(first.body.next_cursor!)).toEqual([
+        instantMicros("2026-12-05T10:00:00Z"),
+        "manual",
+        LONG_EMOJI,
+      ]);
+      const second = await call(`limit=1&cursor=${first.body.next_cursor}`);
+      expect(second.status).toBe(200);
+      expect(second.body.items.map((e) => e.source_event_id)).toEqual(["\uE000"]);
+      expect(second.body.next_cursor).toBeNull();
+    });
+
+    it("limits ids to 256 characters counted as code points, and rejects lone surrogates", () => {
+      const cursorFor = (id: string) => encodeEventCursor(ev(id, TS));
+      expect(decodeEventCursor(cursorFor("\u{1F600}".repeat(256)))?.[2]).toBe("\u{1F600}".repeat(256));
+      expect(decodeEventCursor(cursorFor("x".repeat(256)))?.[2]).toBe("x".repeat(256));
+      expect(decodeEventCursor(cursorFor("\u{1F600}".repeat(257)))).toBeNull();
+      expect(decodeEventCursor(cursorFor(""))).toBeNull();
+      // JSON can carry an escaped lone surrogate, which the backend rejects before querying.
+      const lone = btoa(`["${TS}","manual","a\\ud800"]`).replace(/\+/g, "-").replace(/\//g, "_");
+      expect(decodeEventCursor(lone)).toBeNull();
+    });
+  });
+});
+
+describe("mock POST /manual-entries timestamps", () => {
+  function setupEntries() {
+    const state = createMockState({ today: "2026-12-05" });
+    state.manualEvents = [];
+    const handlers = createHandlers(state);
+    const post = async (body: Record<string, unknown>) => {
+      const res = (await getResponse(
+        handlers,
+        new Request("http://x/api/v1/manual-entries", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      ))!;
+      return {
+        status: res.status,
+        body: (await res.json()) as EventOut & { detail?: string; errors?: string[] },
+      };
+    };
+    const list = async () => {
+      const res = (await getResponse(handlers, new Request("http://x/api/v1/events?source=manual&limit=1")))!;
+      return { status: res.status, body: (await res.json()) as EventsPage };
+    };
+    return { state, post, list };
+  }
+
+  it("stores an offset-free ts as the instant in the mock's timezone, with an offset", async () => {
+    const { post, list } = setupEntries();
+    const created = await post({ kind: "mood", value: 4, ts: "2026-01-01T10:00:00" });
+    expect(created.status).toBe(201);
+    const expected = new Date(2026, 0, 1, 10, 0, 0).toISOString().replace(".000Z", "Z");
+    expect(created.body.ts).toBe(expected);
+    const page = await list();
+    expect(page.status).toBe(200);
+    expect(page.body.items.map((e) => e.ts)).toEqual([expected]);
+  });
+
+  it("normalises offsets to UTC and keeps microseconds", async () => {
+    const { post, list } = setupEntries();
+    const created = await post({
+      kind: "mood",
+      value: 4,
+      ts: "2026-01-01T10:00:00.123456+02:00",
+      end_ts: "2026-01-01T09:30:00.5Z",
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.ts).toBe("2026-01-01T08:00:00.123456Z");
+    expect(created.body.end_ts).toBe("2026-01-01T09:30:00.500000Z");
+    expect((await list()).body.items.map((e) => e.ts)).toEqual(["2026-01-01T08:00:00.123456Z"]);
+  });
+
+  it("accepts the other forms pydantic accepts: a bare date, a space separator and Unix seconds", async () => {
+    const { post, list } = setupEntries();
+    const local = (...a: [number, number, number, number?, number?]) =>
+      new Date(a[0], a[1], a[2], a[3] ?? 0, a[4] ?? 0).toISOString().replace(".000Z", "Z");
+    expect((await post({ kind: "mood", value: 4, ts: "2026-01-02" })).body.ts).toBe(local(2026, 0, 2));
+    expect((await post({ kind: "mood", value: 4, ts: "2026-01-01 10:30" })).body.ts).toBe(
+      local(2026, 0, 1, 10, 30),
+    );
+    expect((await post({ kind: "mood", value: 4, ts: 1767261600 })).body.ts).toBe("2026-01-01T10:00:00Z");
+    expect((await post({ kind: "mood", value: 4, ts: "2026-01-01T10:00:00+0200" })).body.ts).toBe(
+      "2026-01-01T08:00:00Z",
+    );
+    expect((await list()).status).toBe(200);
+  });
+
+  it.each([
+    ["not a date", "yesterday"],
+    ["impossible day", "2026-02-30T10:00:00"],
+    ["hour 24", "2026-01-01T24:00:00Z"],
+    ["bad offset", "2026-01-01T10:00:00+25:00"],
+    ["bad separator", "2026-01-01X10:00:00Z"],
+    ["an object", { at: "2026-01-01T10:00:00Z" }],
+    ["NaN-like string", "NaN"],
+  ])("rejects an invalid ts (%s) with 422 and stores nothing", async (_label, ts) => {
+    const { state, post, list } = setupEntries();
+    const res = await post({ kind: "mood", value: 4, ts });
+    expect(res.status).toBe(422);
+    expect(res.body.errors).toEqual(["ts: Input should be a valid datetime"]);
+    expect(state.manualEvents).toHaveLength(0);
+    const page = await list();
+    expect(page.status).toBe(200);
+    expect(page.body.items).toEqual([]);
+  });
+
+  it("rejects an invalid end_ts and an end_ts before ts", async () => {
+    const { state, post } = setupEntries();
+    expect((await post({ kind: "mood", value: 4, ts: "2026-01-01T10:00:00Z", end_ts: "soon" })).status).toBe(
+      422,
+    );
+    expect(
+      (await post({ kind: "mood", value: 4, ts: "2026-01-01T10:00:00Z", end_ts: "2026-01-01T09:59:59Z" }))
+        .status,
+    ).toBe(422);
+    expect(state.manualEvents).toHaveLength(0);
+  });
+
+  it("parses and formats instants at microsecond precision", () => {
+    expect(parseInstant("2026-01-01T10:00:00")).toBeNull(); // an offset is required by default
+    expect(parseInstant("2026-01-01T10:00:00", { localZone: true })).toBe(
+      BigInt(new Date(2026, 0, 1, 10).getTime()) * 1000n,
+    );
+    expect(formatInstant(parseInstant("1969-12-31T23:59:59.999999Z")!)).toBe("1969-12-31T23:59:59.999999Z");
+    expect(formatInstant(parseInstant("2026-01-01T10:00+01:00")!)).toBe("2026-01-01T09:00:00Z");
+    expect(formatInstant(parseInstant("2024-02-29T00:00:00.000001Z")!)).toBe("2024-02-29T00:00:00.000001Z");
+    expect(parseInstant("2025-02-29T00:00:00Z")).toBeNull();
   });
 });

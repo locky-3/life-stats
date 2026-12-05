@@ -42,7 +42,9 @@ import {
   decodeEventCursor,
   encodeEventCursor,
   eventKey,
+  formatInstant,
   instantMicros,
+  parseEntryInstant,
   type EventKey,
 } from "./eventCursor";
 
@@ -224,13 +226,27 @@ export function createHandlers(state: MockState) {
         return error(422, `Unit for ${info.id} must be ${info.unit}`, [`unit: expected ${info.unit}`]);
       if (typeof body.value !== "number" || !Number.isFinite(body.value))
         return error(422, "value must be a number", ["value: not a number"]);
+      // Like the backend: a timestamp without an offset is wall time in the configured timezone,
+      // and what is stored (and returned) is the instant in UTC.
+      const at = (raw: unknown): bigint | null | "invalid" =>
+        raw === undefined || raw === null ? null : (parseEntryInstant(raw) ?? "invalid");
+      const ts = at(body.ts);
+      const endTs = at(body.end_ts);
+      if (ts === "invalid")
+        return error(422, "ts must be an ISO 8601 date-time", ["ts: Input should be a valid datetime"]);
+      if (endTs === "invalid")
+        return error(422, "end_ts must be an ISO 8601 date-time", [
+          "end_ts: Input should be a valid datetime",
+        ]);
       const now = new Date().toISOString();
+      const start = ts === null ? now : formatInstant(ts);
+      if (endTs !== null && endTs < instantMicros(start)!) return error(422, "end_ts must be >= ts");
       const event: EventOut = {
         source: "manual",
         source_event_id: crypto.randomUUID(),
         kind: body.kind,
-        ts: body.ts ?? now,
-        end_ts: body.end_ts ?? null,
+        ts: start,
+        end_ts: endTs === null ? null : formatInstant(endTs),
         value: body.value,
         unit: body.unit ?? info?.unit ?? "",
         attributes: body.note ? { note: body.note } : {},
