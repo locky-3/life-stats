@@ -212,6 +212,7 @@ class HistoryDay(BaseModel):
     xp_gained: int
     stats: dict[StatId, float]  # value after modifiers
     buffs: list[str]  # buff ids active that day
+    buff_kinds: dict[str, Literal["buff", "debuff"]] = Field(default_factory=dict)  # id -> kind (decision 0006)
 
 
 class DailyMetric(BaseModel):

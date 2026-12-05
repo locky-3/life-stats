@@ -195,6 +195,8 @@ export interface HistoryDay {
   xp_gained: number;
   stats: Record<StatId, number>;
   buffs: string[];
+  /** id -> kind for every id in `buffs` (decision 0006). */
+  buff_kinds: Record<string, "buff" | "debuff">;
 }
 
 export interface DailyMetric {
