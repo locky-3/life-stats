@@ -3,7 +3,9 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { renderRoute } from "../../test/utils";
-import { server } from "../../test/server";
+import { mockState, server } from "../../test/server";
+import { characterView } from "../../mocks/fixtures";
+import type { Character } from "../../api/types";
 
 const STATS = ["STR", "VIT", "INT", "FOCUS", "ENV"];
 
@@ -39,6 +41,23 @@ describe("Character sheet (/)", () => {
     expect(await screen.findByTestId("quest-walk_8k")).toHaveTextContent("Walk 8,000 steps");
     expect((await screen.findAllByTestId(/^achievement-/)).length).toBeGreaterThan(0);
     expect(await screen.findByTestId("demo-badge")).toHaveTextContent("Demo mode");
+  });
+
+  it("shows streak length as current + today when today's condition is met (decision 0004)", async () => {
+    const base = characterView(mockState().world, "Wren")!;
+    const character: Character = {
+      ...base,
+      streaks: [
+        { id: "met", name: "Met today", current: 4, best: 4, active_today: true },
+        { id: "open", name: "Not yet", current: 3, best: 9, active_today: false },
+      ],
+    };
+    server.use(http.get("*/api/v1/character", () => HttpResponse.json(character)));
+    renderRoute("/");
+    expect(await screen.findByTestId("streak-days-met")).toHaveTextContent(/^5\s*days$/);
+    expect(screen.getByTestId("streak-met")).toHaveTextContent("best 5 · today ✓");
+    expect(screen.getByTestId("streak-days-open")).toHaveTextContent(/^3\s*days$/);
+    expect(screen.getByTestId("streak-open")).toHaveTextContent("best 9 · today: not met");
   });
 
   it("navigates to the stat breakdown when a stat card is clicked", async () => {

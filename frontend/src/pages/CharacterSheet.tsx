@@ -60,25 +60,30 @@ function Streaks({ c }: { c: Character }) {
     return <EmptyState title="No streaks defined">Add streaks in the rules.</EmptyState>;
   return (
     <ul className="grid grid-cols-2 gap-2">
-      {c.streaks.map((s) => (
-        <li
-          key={s.id}
-          data-testid={`streak-${s.id}`}
-          className={`rounded-lg border p-3 ${s.current > 0 ? "border-ember/40 bg-ember/10" : "border-rim bg-night/60"}`}
-        >
-          <div className="flex items-center gap-1.5">
-            <FlameIcon className={s.current > 0 ? "text-ember" : "text-muted"} />
-            <span className="truncate text-sm font-semibold text-ink">{s.name}</span>
-          </div>
-          <p className="mt-1 font-display text-2xl text-ink">
-            {s.current}
-            <span className="ml-1 font-sans text-xs text-muted">day{s.current === 1 ? "" : "s"}</span>
-          </p>
-          <p className="text-xs text-muted">
-            best {s.best} · {s.active_today ? <span className="text-buff">done today</span> : "not yet today"}
-          </p>
-        </li>
-      ))}
+      {c.streaks.map((s) => {
+        // Decision 0004 / CONTRACTS §7.1: `current` covers completed days; today counts once met.
+        const shown = s.current + (s.active_today ? 1 : 0);
+        return (
+          <li
+            key={s.id}
+            data-testid={`streak-${s.id}`}
+            className={`rounded-lg border p-3 ${shown > 0 ? "border-ember/40 bg-ember/10" : "border-rim bg-night/60"}`}
+          >
+            <div className="flex items-center gap-1.5">
+              <FlameIcon className={shown > 0 ? "text-ember" : "text-muted"} />
+              <span className="truncate text-sm font-semibold text-ink">{s.name}</span>
+            </div>
+            <p className="mt-1 font-display text-2xl text-ink" data-testid={`streak-days-${s.id}`}>
+              {shown}
+              <span className="ml-1 font-sans text-xs text-muted">day{shown === 1 ? "" : "s"}</span>
+            </p>
+            <p className="text-xs text-muted">
+              best {Math.max(s.best, shown)} ·{" "}
+              {s.active_today ? <span className="text-buff">today ✓</span> : "today: not met"}
+            </p>
+          </li>
+        );
+      })}
     </ul>
   );
 }
