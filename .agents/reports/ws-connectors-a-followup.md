@@ -36,3 +36,26 @@ The two pytest warnings came from FastAPI's OpenTelemetry import and Starlette's
 
 No contract deviations, dependencies, or proposals. Older demos retain any workout rows already
 inserted on seeded rest days. This change stops adding them after the first sync of a fresh demo.
+
+## Fix round 1
+
+- Rebased onto `main` at `193d263` and verified that the contract files match it.
+- The first pull stores the short night's wake time in connector state. Same-day pulls use the
+  stored time and seeded duration to reproduce the same event. When a later day starts, pulls
+  use seeded sleep and drop the stored wake time. The workout guarantee still applies only on
+  the first pull.
+- Removed the regression test's `xfail` marker and verified the failure before fixing it. The
+  test now checks exact event equality and re-emission, including a pre-dawn install on the
+  Warsaw DST transition date. The 30-day simulation runs 721 elapsed hourly pulls across the
+  repeated hour and verifies seeded sleep, bounded workout history, and no future events.
+- Updated the demo docs to describe the two first-sync guarantees and their replay behavior.
+
+| Check | Result |
+| --- | --- |
+| `uv sync --offline --locked --python 3.12` | CPython 3.12.16 |
+| `uv run --offline --locked ruff check .` | All checks passed |
+| `uv run --offline --locked ruff format --check .` | 52 files already formatted |
+| `uv run --offline --locked mypy` | No issues in 33 source files |
+| `uv run --offline --locked pytest` | 229 passed, 2 existing deprecation warnings |
+| `gitleaks detect --no-banner --redact` | No leaks found |
+| `git diff --check` | Clean |

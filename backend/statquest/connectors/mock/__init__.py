@@ -41,7 +41,7 @@ def _day_events(
     zone: ZoneInfo,
     fitness_peak: date,
     *,
-    short_sleep_until: datetime | None,
+    short_sleep_end: datetime | None,
     ensure_workout: bool,
 ) -> list[Event]:
     ordinal = day.toordinal()
@@ -92,11 +92,9 @@ def _day_events(
     ).astimezone(UTC)
     midnight = _midnight(day, zone)
     wake = bedtime + timedelta(minutes=minutes)
-    if short_sleep_until is not None:
-        # Use elapsed time after local midnight so the short night still
-        # starts yesterday across daylight-saving changes.
+    if short_sleep_end is not None:
         minutes = short_minutes
-        wake = min(midnight + timedelta(hours=4), short_sleep_until)
+        wake = short_sleep_end
         bedtime = wake - timedelta(minutes=minutes)
     add("sleep", bedtime, minutes, end=wake, identifier=f"{day}:sleep")
     add("resting_hr", at(8), round(65 - 9 * fitness + 5 * short_night + 8 * sick + rng.gauss(0, 2)))
@@ -199,6 +197,21 @@ class MockConnector(Connector):
         if isinstance(stored_peak, str):
             with contextlib.suppress(ValueError):
                 fitness_peak = min(date.fromisoformat(stored_peak), today)
+        next_state = {"fitness_peak": fitness_peak.isoformat()}
+        short_sleep_end = None
+        if first_sync:
+            # Use elapsed time after local midnight so sleep starts yesterday even across DST.
+            short_sleep_end = min(_midnight(today, self._zone) + timedelta(hours=4), now)
+        else:
+            stored_end = state.get("install_sleep_end")
+            if isinstance(stored_end, str):
+                with contextlib.suppress(ValueError):
+                    wake = datetime.fromisoformat(stored_end)
+                    if wake.tzinfo is not None and wake.astimezone(self._zone).date() == today:
+                        short_sleep_end = wake
+        if short_sleep_end is not None:
+            # The seeded duration reproduces the same start and ID throughout the install day.
+            next_state["install_sleep_end"] = short_sleep_end.isoformat()
         cutoff = now - timedelta(days=90)
         events: list[Event] = []
         for offset in range((today - start).days + 1):
@@ -207,13 +220,13 @@ class MockConnector(Connector):
                 day,
                 self._zone,
                 fitness_peak,
-                short_sleep_until=now if first_sync and day == today else None,
+                short_sleep_end=short_sleep_end if day == today else None,
                 ensure_workout=first_sync and day == yesterday,
             )
             events.extend(
                 event for event in generated if cutoff <= event.ts and (event.end_ts or event.ts) <= now
             )
-        return PullResult(events, {"fitness_peak": fitness_peak.isoformat()})
+        return PullResult(events, next_state)
 
 
 CONNECTOR = MockConnector

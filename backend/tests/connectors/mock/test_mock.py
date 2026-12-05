@@ -50,8 +50,7 @@ async def test_incremental_is_today_so_far_in_configured_timezone() -> None:
     matching = [
         event
         for event in first.events
-        if event.kind != "sleep"
-        and event.ts.astimezone(ZoneInfo("Europe/Warsaw")).date() == date(2026, 3, 30)
+        if (event.end_ts or event.ts).astimezone(ZoneInfo("Europe/Warsaw")).date() == date(2026, 3, 30)
     ]
     assert incremental.events == matching
     assert {event.kind for event in incremental.events} == {
@@ -59,6 +58,7 @@ async def test_incremental_is_today_so_far_in_configured_timezone() -> None:
         "temperature",
         "humidity",
         "steps",
+        "sleep",
     }
     with time_machine.travel("2026-03-30T08:30:00Z", tick=False):
         later = await connector.pull(now, incremental.state)
@@ -110,7 +110,7 @@ async def test_incremental_backfills_every_missed_local_day_within_the_limit() -
     }
     bounded = await connector.pull(now - timedelta(days=100), {})
     fresh = await connector.pull(None, {})
-    assert bounded.state == fresh.state
+    assert bounded.state == {key: value for key, value in fresh.state.items() if key != "install_sleep_end"}
     bounded_events = {event.source_event_id: event for event in bounded.events}
     fresh_events = {event.source_event_id: event for event in fresh.events}
     yesterday = today - timedelta(days=1)
@@ -174,26 +174,35 @@ async def test_guaranteed_workout_uses_the_seeded_workout_id() -> None:
 
 
 async def test_thirty_days_of_hourly_upserts_follow_seeded_workout_and_sleep_patterns() -> None:
-    start = datetime(2026, 10, 26, tzinfo=UTC)
-    end = start + timedelta(days=30)
-    connector = CONNECTOR(ConnectorSettings({}))
+    zone = ZoneInfo("Europe/Warsaw")
+    start = datetime(2026, 10, 10, tzinfo=zone).astimezone(UTC)
+    end = datetime(2026, 11, 9, tzinfo=zone).astimezone(UTC)
+    # Step through elapsed hours, including both occurrences of the repeated local hour.
+    hours = (end - start) // timedelta(hours=1)
+    assert hours == 30 * 24 + 1
+    connector = CONNECTOR(ConnectorSettings({}, timezone=zone.key))
     with time_machine.travel(start, tick=False) as clock:
         since = start
         result = await connector.pull(None, {})
         stored = {(event.source, event.source_event_id): event for event in result.events}
-        for hour in range(1, 30 * 24 + 1):
+        for hour in range(1, hours + 1):
             now = start + timedelta(hours=hour)
             clock.move_to(now)
             result = await connector.pull(since, result.state)
+            assert all((event.end_ts or event.ts) <= now for event in result.events)
             stored.update(((event.source, event.source_event_id), event) for event in result.events)
             since = now
         fresh = await connector.pull(None, {})
 
     live_workouts = {
-        event.ts.date() for event in stored.values() if event.kind == "workout" and start <= event.ts < end
+        event.ts.astimezone(zone).date()
+        for event in stored.values()
+        if event.kind == "workout" and start <= event.ts < end
     }
     fresh_workouts = {
-        event.ts.date() for event in fresh.events if event.kind == "workout" and start <= event.ts < end
+        event.ts.astimezone(zone).date()
+        for event in fresh.events
+        if event.kind == "workout" and start <= event.ts < end
     }
     # A fresh pull may add its one guaranteed workout on the final day of this window.
     assert live_workouts <= fresh_workouts
@@ -235,15 +244,10 @@ def test_bad_timezone_is_a_configuration_error() -> None:
         CONNECTOR(ConnectorSettings({}, timezone="Invalid/Timezone"))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review ws-connectors-a-followup by claude: the first-sync short night is overwritten by the "
-    "seeded night on the next scheduled pull, so the sleep_deprived debuff disappears minutes after install",
-)
-@pytest.mark.parametrize("day", [1, 8, 15, 22])
-async def test_install_day_short_night_survives_the_next_scheduled_pull(day: int) -> None:
+@pytest.mark.parametrize(("day", "hour"), [(1, 14), (8, 14), (15, 14), (22, 14), (25, 2)])
+async def test_install_day_short_night_survives_the_next_scheduled_pull(day: int, hour: int) -> None:
     zone = ZoneInfo("Europe/Warsaw")
-    installed = datetime(2026, 10, day, 14, tzinfo=zone)
+    installed = datetime(2026, 10, day, hour, tzinfo=zone)
     connector = CONNECTOR(ConnectorSettings({}, timezone=zone.key))
     with time_machine.travel(installed, tick=False) as clock:
         first = await connector.pull(None, {})
@@ -259,3 +263,6 @@ async def test_install_day_short_night_survives_the_next_scheduled_pull(day: int
         and event.end_ts.astimezone(zone).date() == installed.date()
     ]
     assert last_night.value < 360
+    [original] = [event for event in first.events if event.source_event_id == last_night.source_event_id]
+    assert last_night == original
+    assert last_night in later.events
