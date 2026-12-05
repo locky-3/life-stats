@@ -155,6 +155,70 @@ describe("Character sheet (/)", () => {
       await act(() => vi.advanceTimersByTimeAsync(20_000));
       expect(calls).toBe(settled);
     });
+
+    it("keeps the 503 notice and an accurate status up while a retry is in flight", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const engineDown = () =>
+        HttpResponse.json({ detail: "The game engine is unavailable", errors: [] }, { status: 503 });
+      let calls = 0;
+      let release: (() => void) | null = null;
+      server.use(
+        http.get("*/api/v1/character", async () => {
+          calls++;
+          if (calls === 1) return engineDown();
+          // Hold the retry's response (the backend is still answering 503) until the test releases it.
+          await new Promise<void>((resolve) => (release = resolve));
+          return engineDown();
+        }),
+      );
+      renderRoute("/");
+      expect(await screen.findByTestId("engine-not-ready")).toHaveTextContent(
+        "The game engine is unavailable",
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("engine-retry-status")).toHaveTextContent(
+          "Retrying automatically every 5 s.",
+        ),
+      );
+
+      // The background poll starts and its response is still pending.
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await waitFor(() => expect(release).not.toBeNull());
+      expect(calls).toBe(2);
+      // While it is in flight: same notice, no loading skeleton, and the status says a check is running.
+      expect(screen.getByTestId("engine-not-ready")).toHaveTextContent("The game engine is unavailable");
+      await waitFor(() =>
+        expect(screen.getByTestId("engine-retry-status")).toHaveTextContent("Checking again now…"),
+      );
+      expect(screen.queryByText("Loading character…")).not.toBeInTheDocument();
+      expect(screen.queryByRole("status", { busy: true })).not.toBeInTheDocument();
+
+      // The retry answers 503 again: the notice stays and the schedule is shown again.
+      await act(async () => release!());
+      await waitFor(() =>
+        expect(screen.getByTestId("engine-retry-status")).toHaveTextContent(
+          "Retrying automatically every 5 s.",
+        ),
+      );
+      expect(screen.getByTestId("engine-not-ready")).toBeInTheDocument();
+      expect(screen.queryByText("Loading character…")).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows a loading skeleton, not a stale error, on the very first request", async () => {
+    let release: (() => void) | null = null;
+    server.use(
+      http.get("*/api/v1/character", async () => {
+        await new Promise<void>((resolve) => (release = resolve));
+        return undefined;
+      }),
+    );
+    renderRoute("/");
+    expect(await screen.findByText("Loading character…")).toBeInTheDocument();
+    expect(screen.queryByTestId("engine-not-ready")).not.toBeInTheDocument();
+    await waitFor(() => expect(release).not.toBeNull());
+    await act(async () => release!());
+    expect(await screen.findByTestId("character-name")).toHaveTextContent("Wren");
   });
 
   it("shows a generic error with retry for other failures", async () => {

@@ -1,8 +1,11 @@
 import {
+  QueryCache,
   QueryClient,
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryKey,
+  type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { ApiError, api } from "./client";
@@ -69,8 +72,19 @@ export function queryErrorProps(query: UseQueryResult<unknown>) {
   };
 }
 
+/**
+ * The error of each query's latest failed fetch, until a fetch succeeds. TanStack resets a query
+ * without data to `pending` (and clears `error`) whenever it refetches, so a background retry of a
+ * 503 would otherwise replace the engine notice with a loading skeleton while the request is in flight.
+ */
+const lastErrors = new WeakMap<object, unknown>();
+
 export function createQueryClient(): QueryClient {
   return new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error, query) => void lastErrors.set(query, error),
+      onSuccess: (_data, query) => void lastErrors.delete(query),
+    }),
     defaultOptions: {
       queries: {
         retry: shouldRetry,
@@ -84,46 +98,74 @@ export function createQueryClient(): QueryClient {
   });
 }
 
+/**
+ * `useQuery` that keeps reporting the last error while a retry of a data-less query is in flight:
+ * the result stays `isError` (with `isFetching` true, so the panel shows "Checking again now…")
+ * instead of flipping back to `isPending`, until the retry succeeds or fails again.
+ */
+export function useApiQuery<TData, TKey extends QueryKey>(
+  options: UseQueryOptions<TData, Error, TData, TKey>,
+): UseQueryResult<TData, Error> {
+  const client = useQueryClient();
+  const result = useQuery(options);
+  if (result.status !== "pending" || result.errorUpdateCount === 0) return result;
+  const query = client.getQueryCache().find({ queryKey: options.queryKey, exact: true });
+  const error = query ? lastErrors.get(query) : undefined;
+  if (error === undefined) return result;
+  return {
+    ...result,
+    status: "error",
+    isError: true,
+    isLoadingError: true,
+    isRefetchError: false,
+    isPending: false,
+    isLoading: false,
+    isSuccess: false,
+    data: undefined,
+    error,
+  } as UseQueryResult<TData, Error>;
+}
+
 export const useHealth = () =>
-  useQuery({
+  useApiQuery({
     queryKey: queryKeys.health,
     queryFn: api.health,
     staleTime: 60_000,
     refetchInterval: (q) => engineRefetchInterval(q) || 60_000,
   });
 export const useMetricKinds = () =>
-  useQuery({ queryKey: queryKeys.metricKinds, queryFn: api.metricKinds, staleTime: Infinity });
+  useApiQuery({ queryKey: queryKeys.metricKinds, queryFn: api.metricKinds, staleTime: Infinity });
 export const useCharacter = (day?: ISODate) =>
-  useQuery({ queryKey: queryKeys.character(day), queryFn: () => api.character(day) });
+  useApiQuery({ queryKey: queryKeys.character(day), queryFn: () => api.character(day) });
 export const useBreakdown = (statId: string, day?: ISODate) =>
-  useQuery({ queryKey: queryKeys.breakdown(statId, day), queryFn: () => api.statBreakdown(statId, day) });
+  useApiQuery({ queryKey: queryKeys.breakdown(statId, day), queryFn: () => api.statBreakdown(statId, day) });
 export const useHistory = (start?: ISODate, end?: ISODate) =>
-  useQuery({ queryKey: queryKeys.history(start, end), queryFn: () => api.history(start, end) });
+  useApiQuery({ queryKey: queryKeys.history(start, end), queryFn: () => api.history(start, end) });
 export const useDailyMetrics = (kinds: string[], start?: ISODate, end?: ISODate, enabled = true) =>
-  useQuery({
+  useApiQuery({
     queryKey: queryKeys.dailyMetrics(kinds, start, end),
     queryFn: () => api.dailyMetrics(kinds, start, end),
     enabled: enabled && kinds.length > 0,
   });
 export const useQuests = (day?: ISODate) =>
-  useQuery({ queryKey: queryKeys.quests(day), queryFn: () => api.quests(day) });
+  useApiQuery({ queryKey: queryKeys.quests(day), queryFn: () => api.quests(day) });
 export const useAchievements = () =>
-  useQuery({ queryKey: queryKeys.achievements, queryFn: api.achievements });
+  useApiQuery({ queryKey: queryKeys.achievements, queryFn: api.achievements });
 export const useConnectors = () =>
-  useQuery({
+  useApiQuery({
     queryKey: queryKeys.connectors,
     queryFn: api.connectors,
     refetchInterval: (q) => engineRefetchInterval(q) || 30_000,
   });
 export const useConnectorRuns = (id: string, enabled: boolean) =>
-  useQuery({ queryKey: queryKeys.runs(id), queryFn: () => api.connectorRuns(id, 10), enabled });
+  useApiQuery({ queryKey: queryKeys.runs(id), queryFn: () => api.connectorRuns(id, 10), enabled });
 export const useManualEvents = () =>
-  useQuery({
+  useApiQuery({
     queryKey: queryKeys.events("manual"),
     queryFn: () => api.events({ source: "manual", limit: 10 }),
   });
 export const useRules = () =>
-  useQuery({
+  useApiQuery({
     queryKey: queryKeys.rules,
     queryFn: api.rules,
     staleTime: Infinity,
