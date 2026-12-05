@@ -139,6 +139,27 @@ def test_discovery_matches_connector_folders() -> None:
     assert [c.id for c in gen.discover_connectors()] == folders
 
 
+def test_field_notes_only_name_real_connector_fields() -> None:
+    """A note for a renamed or removed field would silently stop appearing; fail instead."""
+    connectors = gen.discover_connectors()
+    known = {field.env_var(c.id) for c in connectors for field in c.config_fields}
+    for env_var in gen.FIELD_NOTES:
+        # Only check notes for connectors that exist on this branch.
+        if any(env_var.startswith(f"STATQUEST_{c.id.upper()}_") for c in connectors):
+            assert env_var in known, env_var
+
+
+def test_field_notes_are_rendered_under_their_field() -> None:
+    gen.FIELD_NOTES["STATQUEST_FAKEPULL_USER"] = ("Your login name.",)
+    try:
+        lines = _lines(gen.render([FakePull]))
+    finally:
+        del gen.FIELD_NOTES["STATQUEST_FAKEPULL_USER"]
+    note = lines.index("# Your login name.")
+    assert lines[note - 1] == "# User name (required)"
+    assert "STATQUEST_FAKEPULL_USER=" in lines[note + 1 : note + 3]
+
+
 def test_check_mode_detects_stale_and_fresh_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     target = tmp_path / ".env.example"
     assert gen.main(["--check", "--output", str(target)]) == 1  # missing file is stale

@@ -81,6 +81,13 @@ FIELD_NOTES: dict[str, tuple[str, ...]] = {
         "Hosted WakaTime: a personal OAuth token (starts with waka_tok_, sent as a Bearer token).",
         "Wakapi / self-hosted: your API key (sent with Basic auth). Set STATQUEST_WAKATIME_BASE_URL too.",
     ),
+    "STATQUEST_SPOTIFY_REFRESH_TOKEN": (
+        "Printed by the authorize helper: python -m statquest.connectors.spotify.authorize (see docs).",
+    ),
+    "STATQUEST_STRAVA_REFRESH_TOKEN": (
+        "Printed by the authorize helper: python -m statquest.connectors.strava.authorize (see docs).",
+    ),
+    "STATQUEST_MQTT_HOST": ("With `docker compose --profile mqtt`, the bundled broker is `mosquitto`.",),
 }
 
 HEADER = f"""\
