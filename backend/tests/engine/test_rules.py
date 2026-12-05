@@ -402,6 +402,9 @@ def test_load_rules_file_errors(tmp_path: Path) -> None:
 # --- fix round 1: validation never raises, strict scalars, duplicate merge keys -----------
 
 
+_NOT_WHOLE_VERSION = "version: must be the whole number 1, without a decimal point (got 1.0)"
+
+
 def _default_with(old: str, new: str) -> str:
     text = DEFAULT_RULES_PATH.read_text(encoding="utf-8")
     assert old in text
@@ -419,6 +422,10 @@ def _default_with(old: str, new: str) -> str:
         # strict scalar types
         ("version: 1", "version: true", "version: must be 1 (got True)"),
         ("version: 1", 'version: "1"', "version: must be one of 1"),
+        # the schema version is the exact integer 1 (round-2 review: `1.0 == 1` slipped through)
+        ("version: 1", "version: 1.0", _NOT_WHOLE_VERSION),
+        ("version: 1", "version: 1.00", _NOT_WHOLE_VERSION),
+        ("version: 1", "version: 1.0e+0", _NOT_WHOLE_VERSION),
         ("target: 10000", "target: true", "stats[0].inputs[0].target: must be a number (got True)"),
         ("target: 10000", 'target: "10000"', "stats[0].inputs[0].target: must be a number (got '10000')"),
         ("window_days: 7", "window_days: 7.5", "stats[0].window_days: must be a whole number"),

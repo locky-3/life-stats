@@ -279,10 +279,13 @@ class Rules(_Model):
 
     @field_validator("version", mode="before")
     @classmethod
-    def _version_not_bool(cls, v: Any) -> Any:
-        # `true == 1` in Python, so Literal[1] alone would accept `version: true`.
+    def _version_exact_int(cls, v: Any) -> Any:
+        # `true == 1` and `1.0 == 1` in Python, so Literal[1] alone would accept `version: true`
+        # or `version: 1.0`: the version must be the integer 1 itself.
         if isinstance(v, bool):
             raise ValueError(f"must be 1 (got {_short(v)})")
+        if isinstance(v, float):
+            raise ValueError(f"must be the whole number 1, without a decimal point (got {_short(v)})")
         return v
 
     character: CharacterRules = Field(default_factory=CharacterRules)
