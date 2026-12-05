@@ -308,6 +308,122 @@ def test_recompute_entry_points_allow_an_independent_duckdb_connection(settings,
         assert observed_counts.get(timeout=2) == 1  # Debounced recompute after ingestion.
 
 
+def source_rows(db, source):
+    with db.connect() as con:
+        return (
+            con.execute(
+                "SELECT * FROM raw_events WHERE source = ? ORDER BY source_event_id", [source]
+            ).fetchall(),
+            con.execute("SELECT * FROM connector_state WHERE connector_id = ?", [source]).fetchall(),
+            con.execute("SELECT * FROM sync_runs WHERE connector_id = ? ORDER BY id", [source]).fetchall(),
+        )
+
+
+@pytest.fixture
+def demo_db(settings):
+    db = storage.StatquestDatabase(settings.db_path)
+    db.initialize()
+    for source, event_ids in (("manual", ["saved"]), ("webhook", ["saved"]), ("mock", ["saved", "older"])):
+        run_id = storage.begin_run(db, source, "startup" if source == "mock" else "push")
+        storage.finish_run(
+            db,
+            run_id,
+            source,
+            events=[
+                Event(source=source, source_event_id=event_id, kind="steps", ts=NOW, value=1, unit="count")
+                for event_id in event_ids
+            ],
+            state={"cursor": "previous"},
+        )
+    error_run = storage.begin_run(db, "mock", "schedule")
+    storage.finish_run(db, error_run, "mock", error="Previous run failed")
+    return db
+
+
+def test_auto_demo_cleanup_recomputes_after_commit_and_is_idempotent(settings, demo_db, caplog):
+    settings.demo = "auto"
+    observed_sources = Queue()
+
+    class ObservingGame(FakeGame):
+        def recompute(self):
+            with duckdb.connect(str(demo_db.path), config={"threads": 1}) as con:
+                observed_sources.put(
+                    con.execute("SELECT DISTINCT source FROM raw_events ORDER BY source").fetchall()
+                )
+            return super().recompute()
+
+    kept = {source: source_rows(demo_db, source) for source in ("manual", "webhook")}
+    for startup in range(2):
+        caplog.clear()
+        app = create_app(settings, connectors=[Manual, Webhook], game_service=ObservingGame())
+        with TestClient(app):
+            assert observed_sources.get(timeout=2) == [("manual",), ("webhook",)]
+            assert source_rows(demo_db, "mock") == ([], [], [])
+            assert {source: source_rows(demo_db, source) for source in kept} == kept
+        cleanup_logs = [record for record in caplog.records if record.name == "statquest.main"]
+        if startup == 0:
+            assert [record.levelname for record in cleanup_logs] == ["INFO"]
+            assert "2 mock events" in cleanup_logs[0].getMessage()
+        else:
+            assert cleanup_logs == []
+
+
+def test_demo_cleanup_rolls_back_if_sync_history_cannot_be_deleted(settings, demo_db, caplog):
+    settings.demo = "false"
+    before = source_rows(demo_db, "mock")
+    with demo_db.connect() as con:
+        con.execute("CREATE TABLE retained_run (id BIGINT REFERENCES sync_runs(id))")
+        con.execute("INSERT INTO retained_run SELECT min(id) FROM sync_runs WHERE connector_id = 'mock'")
+
+    app = create_app(settings, connectors=[], game_service=FakeGame())
+    with pytest.raises(duckdb.ConstraintException, match="foreign key constraint"), TestClient(app):
+        pytest.fail("Startup succeeded despite the blocked deletion")
+
+    assert source_rows(demo_db, "mock") == before
+    assert all(record.name != "statquest.main" for record in caplog.records)
+
+
+@pytest.mark.parametrize(("demo", "real_source"), [("true", True), ("auto", False)])
+def test_demo_on_preserves_all_mock_rows(settings, demo_db, demo, real_source):
+    settings.demo = demo
+    before = source_rows(demo_db, "mock")
+    # Leave the mock plugin out to verify that its availability cannot trigger cleanup.
+    connectors = [Manual, Webhook] if real_source else [Manual]
+    with TestClient(create_app(settings, connectors=connectors, game_service=FakeGame())):
+        assert source_rows(demo_db, "mock") == before
+
+
+def test_reenabling_demo_starts_a_fresh_first_sync(settings, demo_db):
+    observed_pull = Queue()
+
+    class Demo(Pull):
+        id = "mock"
+
+        async def pull(self, since, state):
+            observed_pull.put((since, state))
+            return PullResult(
+                [Event(source=self.id, source_event_id="fresh", kind="steps", ts=NOW, value=1, unit="count")],
+                {"cursor": "fresh"},
+            )
+
+    settings.demo = "false"
+    with TestClient(create_app(settings, connectors=[Demo], game_service=FakeGame())):
+        assert observed_pull.empty()
+
+    settings.demo = "true"
+    with TestClient(create_app(settings, connectors=[Demo], game_service=FakeGame())):
+        assert observed_pull.get(timeout=2) == (None, {})
+
+    assert storage.connector_state(demo_db, "mock").state == {"cursor": "fresh"}
+    with demo_db.connect() as con:
+        assert con.execute("SELECT source_event_id FROM raw_events WHERE source = 'mock'").fetchall() == [
+            ("fresh",)
+        ]
+        assert con.execute(
+            "SELECT trigger, status FROM sync_runs WHERE connector_id = 'mock'"
+        ).fetchall() == [("startup", "ok")]
+
+
 def test_manual_events_pagination_filters_and_delete(client):
     for day in ("2026-12-04", "2026-12-05"):
         response = client.post(

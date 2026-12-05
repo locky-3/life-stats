@@ -19,8 +19,10 @@ from statquest.core.ingestion import Ingestion
 from statquest.core.registry import Registry
 from statquest.core.scheduler import RecomputeDebouncer, Scheduler
 from statquest.core.settings import Settings
-from statquest.core.storage import StatquestDatabase
+from statquest.core.storage import StatquestDatabase, remove_demo_data
 from statquest.engine.service import create_game_service
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -40,6 +42,8 @@ def create_app(
         db = StatquestDatabase(settings.db_path)
         db.initialize()
         registry = Registry(settings, injected)
+        if not registry.demo_enabled and (deleted := remove_demo_data(db)):
+            logger.info("Removed %d mock events at startup because demo mode is off", deleted)
         service = game_service
         if service is None:
             try:
