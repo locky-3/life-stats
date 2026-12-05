@@ -1,66 +1,140 @@
-# Review: ws-core by claude (Claude Opus 5.5)
+# Review: ws-core by claude (Claude Opus 5.5), round 2
 
-Reviewed head: `feat/ws-core` @ `231ac23`. Review branch: `review/ws-core-claude`.
-Decision 0003 (composite event cursor and demo auto mode) is already accepted and assigned to the fix round, so this
-review doesn't repeat it.
+Reviewed head: `feat/ws-core` @ `edd8bb4` (fix commit `c9c8695`, rebased onto `main` @ `9d0161a`).
+Review branch: `review/ws-core-claude`, recreated from `feat/ws-core`.
+
+## Round 1 (head `231ac23`), in short
+
+I requested changes for two majors, and both had strict-xfail tests:
+- **B1**: `finish_run` upserted row by row with `executemany`, about 1k rows/s, while it held `db.lock`.
+- **B2**: a cross-site `multipart/form-data` POST to `/connectors/{id}/import` could write data (CSRF).
+
+The orchestrator also required **decision 0003**: `next_cursor` and `cursor` with lossless tie paging, and demo
+auto mode as defined in §4. The fix round also had to guarantee that recompute is never called from a thread that holds
+an open DuckDB connection. I suggested minors M1–M7 and nits N1–N4.
 
 ## Summary
 
-The branch is solid overall. The ownership is clean, every brief deliverable is present, and the security-sensitive
-paths are done right: push auth, streaming size limits, traversal-safe SPA serving, redaction, and no secret values in
-`/connectors`. DB access from async code is consistently offloaded to threads, so a recompute that holds `db.lock`
-never blocks the event loop. Shutdown is orderly and the app boots with no engine and no connectors.
+All four required fixes are present and correct. I checked each one by reading the code, by running the tests, and with
+my own probes. The optional items (cleanup of stale import files, filename sanitising, stream resilience, and
+debouncer logging) work and caused no regressions. The tests were strengthened, not weakened. I found no new defects
+that require changes. A few minor points follow, as suggestions only.
 
-I found two real defects. Both are reproduced by `xfail(strict=True)` tests on this branch.
-
-1. **Batch upserts run row by row** at about 1k rows/s while they hold the global DB lock. The real `mock` 90-day
-   backfill (16,435 events, taken from `feat/ws-connectors-a`) takes about **20 s**, so every DB-backed request on a
-   fresh demo install waits behind it. An Apple Health import of 1 GB or more, which the contract requires to work,
-   would hold the lock for hours.
-2. **A cross-site request can write to the database through the import endpoint.** `POST /connectors/{id}/import` takes
-   `multipart/form-data`, which is a CORS "simple" request, so any web page the user visits can inject a crafted import
-   into a local instance without a preflight. The JSON endpoints are not affected because FastAPI rejects `text/plain`
-   bodies (verified).
-
-## Check results (run by me on `231ac23`)
+## Check results (run by me on `edd8bb4`)
 
 ```text
-uv sync                         ok (96 packages)
-uv run ruff check .             All checks passed!
-uv run ruff format --check .    26 files already formatted
-uv run mypy                     Success: no issues found in 21 source files
-uv run pytest                   53 passed, 2 warnings
-gitleaks detect --no-banner --redact   no leaks found (20 commits scanned)
+uv sync --locked                      ok (96 packages)
+uv run ruff check .                   All checks passed!
+uv run ruff format --check .          26 files already formatted
+uv run mypy                           Success: no issues found in 21 source files
+uv run pytest                         86 passed, 2 warnings (FastAPI/Starlette deprecations), 0 xfail/skip
+gitleaks detect --no-banner --redact  no leaks found
+git diff --check main...HEAD          exit 0
 ```
 
-After my test-only commit `32c056f`, the suite reports `55 passed, 2 xfailed`, and ruff, format and mypy stay green.
+The E501 in `schemas.py` that the author's report mentions is gone. `main` fixed it in `9d0161a`, and the branch is
+now based on that commit.
 
-I also ran a runtime smoke test. With an empty data dir, `uv run statquest` booted with the engine stub and no
-connector packages. `GET /api/v1/health` returned 200 with `demo_mode: false`, `/connectors` returned `[]`, and
-`/character` returned 503. The server then shut down cleanly: the scheduler paused and shut down with no stray tasks.
+I also ran a runtime smoke test with `uv run statquest` on port 8765, an empty data dir, and a planted
+`data/tmp/import-stale` file:
+- `/health` returned 200, and the stale import file had been deleted at startup.
+- An import with `Origin: https://evil.example` returned 403.
+- `POST /recompute` with `Sec-Fetch-Site: cross-site` returned 403.
+- A same-origin `POST /manual-entries` (`Origin: http://127.0.0.1:8765` and `Sec-Fetch-Site: same-origin`) passed the
+  guard, and so did the same request with no such headers. Both then returned 503, which the contract specifies when
+  `manual` is not installed. This branch has no connector packages.
+- `GET /events?cursor=zzz` returned 400 `ErrorResponse`.
+- The server shut down cleanly on SIGINT.
 
 ## Ownership
 
 `git diff --stat main...feat/ws-core` shows only `backend/statquest/{core,api}/**` (not `schemas.py`), `main.py`,
-`backend/tests/{core,api}/**`, the ws-core report and the ws-core proposals. No dependency edits. **OK.**
+`backend/tests/{core,api}/**`, the ws-core report, the ws-core proposals and this review. There are no dependency or
+contract edits. **OK.**
 
-## Contract and brief compliance
+## Verification of the round-1 required fixes
 
-| Brief item | Status |
-|---|---|
-| 1. settings (all §5 vars, `.env`, path defaults, rules seeding, warning when defaults are missing) | ✅ `core/settings.py`. Dotenv and env precedence are tested. |
-| 2. storage (schema on startup, batch upsert, state, runs, page query, manual delete, lock via `connect()`) | ✅ functionally, but the upsert is **slow** (finding B1). |
-| 3. registry (pkgutil and entry points, skip broken packages, id validation, enablement, demo, `ConnectorInfo` with `is_set` only, `push_url`, interval override, injection) | ✅ |
-| 4. ingestion (`run_pull`/`ingest_push`/`emit`, source check rejects the batch, redaction, 500-char cap, debounced recompute) | ✅ |
-| 5. scheduler (`max_instances=1`, `coalesce`, stream restart with backoff, 15-min and midnight recompute, startup sync and recompute, debouncer in a worker thread, clean shutdown) | ✅ I verified that APScheduler 3.11 detects `partial(run_pull, …)` as a coroutine, so scheduled pulls run on the event loop and are not left as un-awaited coroutines. |
-| 6. API (all §4 routes, `ErrorResponse`, bearer with `compare_digest`, 503/401, 5 MB streamed limit, streamed import into `data_dir/tmp` that is always deleted, error mappings, query validation, manual entry through `handle_push`, 503 without `manual`) | ✅ |
-| 7. SPA static serving, traversal-safe | ✅ `..`, backslash, `%2e%2e` and symlink escape are all rejected (`relative_to` after `resolve`). |
-| 8. `main.py` factory with injection, NullGameService fallback, log level | ✅ (nit N3 on eager `app`). |
-| 9. No CORS by default | ✅ tested. |
-| Required tests | ✅ All listed categories are present. Gaps are listed under "Test quality". |
+### 1. Bulk upsert ✅
+`storage.upsert_events` (`core/storage.py:128-170`) works in three steps:
+1. It stages rows in 1,000-row chunks, using `unnest` of typed list parameters, into a TEMP table that carries a
+   `batch_position`.
+2. It runs one `INSERT … SELECT … QUALIFY row_number() OVER (… ORDER BY batch_position DESC) = 1 ON CONFLICT DO UPDATE`.
+3. It drops the staging table. All of this runs inside the existing `transaction(db)`.
 
-Note on the brief: item 2 says "batch `executemany`". The author followed that literally. The goal behind it is batching,
-and finding B1 shows that DuckDB's `executemany` does not deliver it.
+Rollback is safe: the TEMP table is transactional, and the connection is closed after every use anyway.
+- `test_batch_upsert_is_bulk_not_row_by_row` now runs with no xfail and passes.
+- The guard `test_duplicate_ids_in_one_batch_keep_the_last_event` was strengthened. The two versions of the event now
+  sit on opposite sides of a chunk boundary, and last-wins still holds.
+- My benchmark, insert then update of the same batch:
+
+  | Batch | Insert | Update |
+  |---|---|---|
+  | 20k events | 0.10 s | 0.08 s |
+  | 200k events | 0.88 s | 0.73 s |
+
+  The 20k insert took 23 s in round 1.
+- A correctness probe confirmed that list binding is exact for these cases:
+  - non-UTC offsets: +02:00, −09:30, and a DST `fold=1` time in Europe/Warsaw
+  - microseconds
+  - `end_ts` that is NULL or set
+  - non-ASCII and U+2028 attribute values, and `null` attribute values
+
+  Each value read back equals the UTC-normalised input.
+
+### 2. Cross-site write rejection ✅
+`install_origin_guard` (`api/runtime.py:57-81`) covers POST, PUT and DELETE under `/api/v1`, and it handles
+`root_path`. It rejects a request with 403 `ErrorResponse` in either of these cases:
+- `Sec-Fetch-Site` is `cross-site` or `same-site`.
+- `Origin` is present, and there is more than one `Origin`, or there is no `Host`, or the `Origin` is not
+  `http(s)://<host>`.
+
+`Origin: null` is rejected. Requests with neither header pass, which matches the contract's support for header-less
+clients. Only `POST …/connectors/<id>/push` is exempt, and its bearer check still applies (tested).
+- I checked path tricks. Starlette matches on the decoded `scope["path"]`, so `webhook%2Fimport/push` can't match the
+  exempt regex and can't route to import. `//api/v1/…` and trailing-slash variants either hit the guard or don't route.
+- The Vite dev proxy on `feat/ws-frontend` uses `changeOrigin: false`, so `Host` stays `localhost:5173` and matches
+  `Origin`. Dev mode is unaffected.
+- `test_cross_site_import_is_rejected` was un-xfailed and parametrised over 5 header variants. It also asserts that
+  nothing was written. `test_same_origin_import_still_works` stays green. Further tests cover PUT and DELETE, and push
+  with a bearer token.
+
+### 3. Decision 0003 ✅
+- **Cursor**: `events_page` orders by `ts DESC, source DESC, source_event_id DESC`, as §4 requires, and filters with a
+  row comparison `(ts, source, source_event_id) < (…)`. `next_cursor` is URL-safe base64 of the JSON
+  `[iso_ts, source, id]` of the last item, and it is set only when there is another page.
+- **`before`**: still an exclusive filter, and `next_before` is still returned.
+- **Cursor decoding** has a length cap and strict base64. It requires a timezone-aware timestamp, a source that matches
+  the connector-id pattern, an id of 1 to 256 characters, and no lone surrogates. Every failure maps to 400.
+- **Tests**: tie paging across sources is tested with a `microsecond=123456` timestamp and the ids `é` and `alpha`, and
+  malformed cursors are parametrised. My own probe paged 7 rows with the same timestamp in pages of 2, with no gaps,
+  no duplicates and a stable order.
+- **Demo auto mode** (`core/registry.py:145-159`) now matches the §4 wording. A real source is either a configured
+  PULL/STREAM connector, or a PUSH connector that has resolved settings, is on the allowlist, or is `webhook` with a
+  token. `manual` and `mock` are excluded. The matrix is tested.
+
+### 4. Recompute never runs on a thread that holds a DuckDB connection ✅
+I traced every caller:
+- **Debouncer** (startup, 15-min, midnight, and post-ingest/delete): `asyncio.to_thread(recompute_scheduled)` on a
+  fresh pool thread. `request_recompute` is only ever called on the event loop, after `finish_run` has returned and its
+  connection is closed.
+- **`POST /recompute` and `PUT /rules`**: both are sync routes running in the AnyIO threadpool, with no connection
+  open.
+
+`SimpleDatabase.connect()` holds `lock` for the connection's lifetime, so no other thread can have a connection open
+while the engine holds `lock`. `test_recompute_entry_points_allow_an_independent_duckdb_connection` covers the startup,
+manual and debounced paths with a service that opens its own connection under a different configuration, the way dbt
+does.
+
+## Optional items (checked for regressions)
+- **Stale import cleanup** (`core/settings.py:98-105`) runs only from `lifespan`. It skips a symlinked `tmp`, removes
+  only `import-*` regular files, and `unlink` removes a symlink itself, never its target. It logs only the exception
+  type. Verified live. ✅
+- **Filename sanitising** (`api/upload.py:78-87`) takes the basename for both separators and rejects empty names, `.`,
+  `..` and NUL. Names longer than 255 characters are truncated with the extension kept. ✅
+- **Stream resilience** (`core/scheduler.py:70-77`): a `PayloadError` from one batch is recorded and swallowed, so the
+  stream stays connected (tested). Storage failures (`IngestionError`) still reconnect with backoff. ✅
+- **Debouncer logging** includes `type(exc).__name__` and no message, which avoids secret leaks. A test confirms the
+  debouncer recovers after a failure. ✅
 
 ## Findings
 
@@ -68,103 +142,33 @@ and finding B1 shows that DuckDB's `executemany` does not deliver it.
 None.
 
 ### Major
-
-**B1. Upsert is row by row and holds the global lock for O(n) seconds.** See `backend/statquest/core/storage.py:148-173`.
-DuckDB's `executemany` runs one `INSERT … ON CONFLICT` per row. I measured on this laptop:
-
-| Batch | Current `finish_run` | Chunked multi-row `VALUES` into a temp table, then one `INSERT … SELECT … QUALIFY row_number() … ON CONFLICT DO UPDATE` |
-|---|---|---|
-| 1,000 events | 1.2 s | about 0.03 s |
-| 20,000 events | 23 s | about 0.5 s |
-| real `mock` backfill, 16,435 events | **20 s** | n/a |
-
-`finish_run` runs inside `transaction(db)`, so `db.lock` is held for the whole write. During that time
-`/connectors`, `/events`, every game route (the engine also takes the lock), manual entries and every other connector
-block. On a fresh demo install this happens on the first page load. An Apple Health export of 1 GB or more contains
-millions of records, so it would hold the lock for about an hour or more.
-- Failure scenario: start a fresh demo install and open the UI. The character sheet and connectors page hang for
-  about 20 s. Then upload a 1 GB `export.xml`: the app is unresponsive for a very long time.
-- Fix: stage the rows in bulk, either as chunked multi-row `VALUES` (about 1,000 rows per statement) into a TEMP table or
-  through an Arrow/relation insert. Deduplicate last-wins per `(source, source_event_id)`, because one batch may repeat
-  an id and DuckDB refuses to update the same row twice in one statement. Then run one `INSERT … SELECT … ON CONFLICT DO
-  UPDATE`. Two tests on this branch cover it: `tests/core/test_runtime.py::test_batch_upsert_is_bulk_not_row_by_row`
-  (strict xfail, must pass after the fix) and the guard `test_duplicate_ids_in_one_batch_keep_the_last_event`, which
-  passes now and must keep passing.
-
-**B2. A cross-site request can write data through `/import` (CSRF).** See `backend/statquest/api/data.py:183-188`.
-The endpoint has no auth by contract (it is a UI API), and a `multipart/form-data` POST needs no CORS preflight.
-- Failure scenario: a malicious page runs
-  `fetch("http://127.0.0.1:8000/api/v1/connectors/apple_health/import", {method: "POST", mode: "no-cors", body: formData})`
-  with a crafted export. The import succeeds and fabricated data enters `raw_events`, and the page can repeat this up
-  to the 2 GB upload limit. `POST /connectors/{id}/sync` and `POST /recompute` are also reachable this way, but they
-  cause little harm. JSON endpoints are safe because a `text/plain` body returns 422 (verified).
-- Fix: in core, reject state-changing methods (anything except GET and HEAD) on `/api/v1` with 403 when
-  `Sec-Fetch-Site` is `cross-site` or `same-site`. As a fallback, return 403 when an `Origin` header is present and its
-  host:port doesn't match `Host`. Exempt `/connectors/{id}/push`: it is bearer-authenticated, and phones and Shortcuts
-  send no `Origin`. This is not UI auth, so it stays within the contract. It also doesn't break the Vite dev proxy,
-  because the browser sees same-origin there. Two tests cover it: `tests/api/test_api.py::test_cross_site_import_is_rejected`
-  (strict xfail) and `test_same_origin_import_still_works` (guard).
+None.
 
 ### Minor (suggestions, not required)
-
-- **M1. Stream ingestion writes one `sync_runs` row per emitted batch** (`core/ingestion.py:91-96`). Each write also
-  recounts every row for that source (`storage.py:181`). An MQTT connector that emits once per message, for 3 topics
-  every 10 s, adds about 26k run rows per day. That makes `/connectors/mqtt/runs` useless and grows the table without
-  bound. Consider one long-lived `stream` run per connection that is updated incrementally, or a time-bucketed run.
-  Also keep `events_total` up to date incrementally (inserted minus pre-existing) instead of with `count(*)`.
-- **M2. DNS rebinding.** There is no Host validation, so a rebinding page can read and write the whole UI API, including
-  JSON routes. The B2 fix doesn't cover this. Consider an optional `TrustedHostMiddleware`, for example a
-  `STATQUEST_ALLOWED_HOSTS` setting that defaults to `127.0.0.1,localhost` when `host` is loopback. This needs a
-  settings and contract change, so it belongs to the orchestrator.
-- **M3. Leftover upload temp files are never cleaned up.** If the process crashes or is SIGKILLed during an import, the
-  `data_dir/tmp/import-*` file (up to 2 GB) stays behind. On startup, delete stale `import-*` files in
-  `prepare_paths()` or `lifespan`.
-- **M4. Discovery failures give no reason** (`core/registry.py:57-58, 62-63`). A connector author whose package fails
-  to import only sees "Could not load connector package X". Log at least `type(exc).__name__`, plus the message
-  passed through `redact`. The same applies to the debouncer log, which the orchestrator already flagged.
-- **M5. `PushPayload.filename` is passed through unsanitised** (`api/upload.py:77`). The test even sends
-  `../../export.xml`. Connectors shouldn't use the filename as a path, but stripping it to `PurePath(name).name` in
-  core is cheap defence in depth.
-- **M6. Every event is validated twice** (`core/ingestion.py:149-151`). Events are already `Event` instances, and the
-  `model_dump` → `model_validate` round trip doubles CPU and peak memory for large imports. Revalidate only objects
-  that aren't exact `Event` instances, for example ones built with `model_construct`. The `source` check is still
-  needed.
-- **M7. A rejected stream batch restarts the whole stream.** When `emit` raises `PayloadError` or `IngestionError` for one
-  bad batch, the error propagates through `connector.stream`, so the connection is dropped and backoff starts
-  (`core/scheduler.py:70-83`). Consider recording the failure and returning normally from `emit`, so one malformed
-  MQTT message doesn't reconnect the client.
-
-### Nits
-
-- N1. `ConfigFieldInfo.is_set` is true for a field that only has a default (`registry.py:90`), because `values` includes
-  defaults. "Set" arguably means set in the environment. Document whichever meaning is intended.
-- N2. `PUT /rules` returns `ErrorResponse` on 422, not `RulesValidation`. That is consistent with the brief, but the
-  frontend should know about it. Both shapes carry `errors`.
-- N3. `main.py:80` builds `app = create_app()` eagerly at import time. That is cheap and does no I/O, but an invalid
-  environment raises a `ValidationError` on import. The brief says "lazily/safely". A module-level `__getattr__`
-  would be lazy.
-- N4. `GameRuntime.last_recompute_at` is written from two threads, the debouncer and the threadpool's
-  `POST /recompute`. This is harmless in CPython, but a small lock would make it explicit.
+- **R2-1. Reverse proxies that rewrite `Host` break UI writes.** `api/runtime.py:69-79` compares `Origin` with `Host`
+  even when `Sec-Fetch-Site: same-origin` is present. Behind nginx's default `proxy_set_header Host $proxy_host`, every
+  UI POST, PUT and DELETE returns 403, while push keeps working.
+  - Failure scenario: a user puts StatQuest behind a default nginx config at `https://stats.lan`. Manual entries and
+    rule saves fail with "Cross-site API requests are forbidden".
+  - Fix options: trust `Sec-Fetch-Site` when it is present and fall back to `Origin` only when it is absent. Or keep the
+    current check and have ws-devops-docs say that a proxy must preserve `Host`. This isn't a contract violation,
+    because the deployment target is local or compose on `127.0.0.1`.
+- **R2-2. Defaults count as "resolved settings" in demo detection.** `Registration.settings.values` includes
+  `field.default` (`registry.py:118-122`). A PUSH connector that only has an optional field with a default would
+  therefore count as a real source and turn demo off on a fresh install. No PUSH connector today (`webhook`,
+  `apple_health`) has a defaulted field, so this is latent. This is the same root cause as round-1 N1.
+- **R2-3.** An invalid `cursor` returns 400, while other invalid query values return 422. That is acceptable, because
+  the contract leaves it open, but the frontend should treat both as "restart from page 1".
+- These round-1 minors are still open and remain suggestions: M1 (one `sync_runs` row per stream batch), M2 (DNS
+  rebinding and Host allowlist, which is the orchestrator's call), M6 (every event validated twice), and nits N1, N3
+  and N4.
 
 ## Test quality
-
-The tests are meaningful and would catch regressions in the critical paths: auth, limits interrupting the stream
-before the tail is read, temp cleanup, traversal including the symlink escape, secret absence (including a secret
-`example`), transactional rollback of events and cursor, stream restart, and debouncer spacing on a worker thread.
-Nothing was skipped or weakened. These cases are missing (not required):
-
-- push with a valid token to an unknown connector (404) or a non-PUSH connector (409)
-- `Ingestion.close()` cancelling a hung pull and recording "Sync interrupted"
-- a debouncer that keeps working after the recompute raises
-- the B1 and B2 cases, which I added
+The new tests are meaningful, and they would fail if any of the four fixes were reverted. Both review xfails are gone
+and now pass as plain tests. The only removed assertion is `filename.endswith("export.xml")`, which became the stronger
+`== "export.xml"`. Nothing was skipped or weakened.
 
 ## Commits added on `review/ws-core-claude`
+- This review document only. No test commits were needed this round.
 
-- `32c056f test(core): add review xfails for bulk upsert and cross-site import`. This adds 2 guard tests (passing) and
-  2 `xfail(strict=True)` tests.
-
-VERDICT: REQUEST_CHANGES
-1. Make `storage.finish_run` upsert in bulk (staged insert with last-wins dedup, then one `INSERT … SELECT … ON CONFLICT`)
-   so `test_batch_upsert_is_bulk_not_row_by_row` passes (remove its xfail) and `test_duplicate_ids_in_one_batch_keep_the_last_event` stays green.
-2. Reject cross-site state-changing requests on `/api/v1` (`Sec-Fetch-Site` cross-site/same-site, or `Origin` ≠ `Host`;
-   push endpoint exempt) so `test_cross_site_import_is_rejected` passes (remove its xfail) and `test_same_origin_import_still_works` stays green.
+VERDICT: APPROVE
