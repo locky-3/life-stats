@@ -42,12 +42,14 @@ function Hero({ c }: { c: Character }) {
               <dt className="text-muted">Total</dt>
               <dd className="font-mono text-ink-soft">{formatNumber(c.total_xp, 0)} XP</dd>
             </div>
-            <div className="flex items-baseline gap-1.5">
-              <dt className="text-muted">To level {c.level + 1}</dt>
-              <dd className="font-mono text-ink-soft">
-                {formatNumber(Math.max(0, c.xp_for_next_level - c.xp_into_level), 0)} XP
-              </dd>
-            </div>
+            {c.xp_for_next_level > 0 ? (
+              <div className="flex items-baseline gap-1.5">
+                <dt className="text-muted">To level {c.level + 1}</dt>
+                <dd className="font-mono text-ink-soft">
+                  {formatNumber(Math.max(0, c.xp_for_next_level - c.xp_into_level), 0)} XP
+                </dd>
+              </div>
+            ) : null}
           </dl>
         </div>
       </div>

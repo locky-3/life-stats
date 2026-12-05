@@ -68,6 +68,24 @@ export function LevelBadge({
 }
 
 export function XpBar({ into, next, testId = "xp-bar" }: { into: number; next: number; testId?: string }) {
+  // Decision 0011: at the level cap the API reports xp_for_next_level = 0.
+  if (next <= 0)
+    return (
+      <div>
+        <div className="mb-1.5 flex items-baseline justify-between text-xs">
+          <span className="font-display tracking-[0.18em] text-gold uppercase">Experience</span>
+          <span className="font-mono text-gold-bright">Max level</span>
+        </div>
+        <ProgressBar
+          value={1}
+          max={1}
+          label="Experience to next level"
+          valueText="Maximum level reached"
+          size="lg"
+          testId={testId}
+        />
+      </div>
+    );
   return (
     <div>
       <div className="mb-1.5 flex items-baseline justify-between text-xs">
@@ -201,12 +219,16 @@ export function StatCard({ stat, index = 0 }: { stat: StatValue; index?: number 
           Stat XP
         </span>
         <ProgressBar
-          value={stat.xp_into_level}
-          max={stat.xp_for_next_level}
+          value={stat.xp_for_next_level > 0 ? stat.xp_into_level : 1}
+          max={stat.xp_for_next_level > 0 ? stat.xp_for_next_level : 1}
           color={color}
           size="xs"
           label={`${stat.name} XP to level ${stat.level + 1}`}
-          valueText={`${stat.xp_into_level} of ${stat.xp_for_next_level} XP`}
+          valueText={
+            stat.xp_for_next_level > 0
+              ? `${stat.xp_into_level} of ${stat.xp_for_next_level} XP`
+              : "Maximum level reached"
+          }
         />
       </div>
     </Link>

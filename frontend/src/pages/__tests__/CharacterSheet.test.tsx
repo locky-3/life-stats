@@ -60,6 +60,27 @@ describe("Character sheet (/)", () => {
     expect(screen.getByTestId("streak-open")).toHaveTextContent("best 9 · today: not met");
   });
 
+  it("shows a full bar at the level cap (decision 0011: xp_for_next_level = 0)", async () => {
+    const base = characterView(mockState().world, "Wren")!;
+    const character: Character = {
+      ...base,
+      level: 1000,
+      xp_into_level: 0,
+      xp_for_next_level: 0,
+      stats: base.stats.map((st, i) => (i === 0 ? { ...st, xp_into_level: 0, xp_for_next_level: 0 } : st)),
+    };
+    server.use(http.get("*/api/v1/character", () => HttpResponse.json(character)));
+    renderRoute("/");
+    const bar = await screen.findByTestId("xp-bar");
+    expect(bar).toHaveAttribute("aria-valuetext", "Maximum level reached");
+    expect(screen.getByText("Max level")).toBeInTheDocument();
+    expect(screen.queryByText(/To level 1001/)).not.toBeInTheDocument();
+    const statBar = within(screen.getByTestId("stat-card-STR")).getByRole("progressbar", {
+      name: /XP to level/,
+    });
+    expect(statBar).toHaveAttribute("aria-valuetext", "Maximum level reached");
+  });
+
   it("navigates to the stat breakdown when a stat card is clicked", async () => {
     renderRoute("/");
     await userEvent.click(await screen.findByTestId("stat-card-VIT"));
