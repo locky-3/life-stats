@@ -118,3 +118,92 @@ hold up under inspection and probing. One behavioural gap versus the design spec
 macOS client relies on this; the rest is documentation hygiene and nits.
 
 VERDICT: REQUEST_CHANGES
+
+
+## Round 2
+
+Branch reviewed: `feat/macos-backend` @ 6fc9b45 (fix commit `6fc9b45 fix(backend): preserve partial GitHub profiles`,
+range `5c2a555..6fc9b45`). Reviewed on `review/macos-backend-claude-r2`.
+
+### Gate (run by me, from this worktree)
+
+| Command | Result |
+| --- | --- |
+| `uv sync` | ok |
+| `uv run ruff check .` | All checks passed |
+| `uv run ruff format --check .` | 68 files already formatted |
+| `uv run mypy statquest` | Success, no issues in 39 source files |
+| `uv run pytest -q` | **563 passed**, 2 warnings (same dependency deprecations), 46.5 s |
+| `gitleaks detect --no-banner` | 562 commits scanned, no leaks found |
+
+This matches the author's updated report (563 passed).
+
+### Finding status
+
+**M1 (GraphQL errors with usable `data.user` became 502): fixed.**
+- `profile.py` no longer rejects on `payload.errors`. `errors` stays `list[object]`, so nothing from it is ever
+  parsed or echoed. It only sets `partial=bool(payload.errors)`.
+- Fatal vs partial is decided by the pydantic model. `data` and `data.user` are required, and `user.login` must be
+  non-empty. So `{"errors": [...]}` with no `data`, `data.user: null` and an invalid user all still give a generic
+  502. A usable user plus errors gives 200. The token-reflection check on login, name and repository names runs on
+  both paths (tested with the token in `login`).
+- `contributionCalendar` is now `_Calendar | None`. This covers the case where only the calendar field is forbidden,
+  as GitHub reports it with path `user.contributionsCollection.contributionCalendar`.
+- When `partial` is true, unavailable contribution data is `total_contributions: null` and `days: []`. Unavailable
+  repositories are `[]`, and null repository nodes are skipped. `name` and `avatar_id` are null if GitHub omitted
+  them. `partial` is a required `bool` in `schemas.GitHubProfile`. I confirmed it appears in OpenAPI `required`.
+- Documentation matches. CONTRACTS §11 defines `partial`, shows it in the example (`"partial":false`) and moves
+  GraphQL errors out of the 502 list. It says 502 now means HTTP or network failure, a deadline, or a response
+  without a usable profile.
+- Repro test `backend/tests/review_macos_backend/test_partial_profile.py`: the `xfail(strict=True)` marker is gone.
+  It is parametrized over a null collection and a null calendar. The assertions are stronger than before: it also
+  checks `name`, `avatar_id`, `partial is True`, `total_contributions is None` and `days == []`. Nothing was weakened.
+- `test_desktop.py` replaced the old `graphql-errors-with-data` 502 case. This is the intended behaviour change, not a
+  weakened test. It now has a 200 partial case with a null repository node and a mixed errors-plus-data body. It also
+  has four 502 cases: errors without data, errors with a null user, errors with an invalid user, and errors with a
+  reflected token. The 200 case asserts the token (used as the GraphQL error message) is absent from the response and
+  from the logs.
+- Mutation check (mine): forcing `partial=False` makes 3 tests fail, so the flag is covered.
+
+**L1 (CONTRACTS §4 drift): fixed.** The `/metrics/daily` row now lists `source=`. Rows for the profile and avatar
+endpoints were added and point to §11.
+
+**L2 (unnumbered section): fixed.** The heading is `## 11. Desktop reads (macOS client)` with a blank line before
+it. Decision 0013 links to `#11-desktop-reads-macos-client`.
+
+**L3 (lenient `avatar_id`): fixed.** The path parameter is now `str` with `pattern=^[1-9][0-9]{0,18}$`. The value is
+then converted and bounded against `2**63-1` (422 with the shared error shape). The pattern only matches ASCII digits
+and uses Rust `$` semantics, so a trailing newline is rejected. The test list covers `0`, `-1`, `abc`, `2**63`, `+42`,
+`4_2`, `42.0`, `042`, fullwidth digits and `42%0A`. It asserts 422 and that no avatar request was made. OpenAPI shows
+the pattern, and the contract text says "ASCII decimal digits, no sign, no leading zeros". The parameter is now a
+string in the schema. This is acceptable, but a generated client sees a string.
+
+**L4 (no total deadline): fixed.**
+- Profile: `asyncio.timeout(10)` wraps the POST, the body read and `raise_for_status`.
+- Avatar: `asyncio.timeout(5)` wraps connect, the streaming loop and the size check.
+- `TimeoutError` is mapped to the same fixed 502 messages. The `except` sits outside the `async with`, so the timeout
+  is converted correctly.
+- The test stalls the response body for 0.5 s after the first byte, with the deadline monkeypatched to 0.25 s. The
+  per-operation httpx timeouts (10 s and 5 s) are far longer, so only the total deadline can produce the 502.
+- Mutation check (mine): deleting the two `asyncio.timeout` lines makes both deadline tests fail (the responses come
+  back 200). So the deadlines are enforced and tested.
+- The contract documents the 10 s and 5 s deadlines. The unbounded `response.content` read remains. That was already
+  judged non-blocking in round 1, and the profile deadline now bounds its duration.
+
+### Regression hunt
+
+- **Token leakage in partial paths:** none found. GraphQL `errors` content is never read, logged or returned. The fatal
+  and partial paths both use fixed messages with `from None`. The new tests plant the token in an error `message` and in
+  `login`, and assert it is absent from the body and the logs.
+- **GraphQL error messages echoed to clients:** none. `partial` is a boolean and nothing else from `errors` is exposed.
+- **Other callers:** `GitHubProfile` is only built in `profile.py` and used in the API and tests. There is no frontend
+  or other consumer of the schema that the new required field could break.
+
+### Non-blocking notes (no action needed)
+- A response with `"errors": null` fails validation and gives 502. GitHub omits the key, so this is not a practical case.
+- `partial: false` can still come with `total_contributions: null` when GitHub returns a null collection without
+  errors. The contract documents this.
+
+All round-1 findings are fixed and verified. The gate is green and I found no regressions.
+
+VERDICT: APPROVE
