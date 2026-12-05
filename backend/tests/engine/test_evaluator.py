@@ -509,9 +509,8 @@ def test_level_cost_rounds_half_up() -> None:
 @pytest.mark.parametrize(
     ("raw", "per", "xp", "cap", "expected"),
     [
-        (0.9999999995, 1, 1, None, 0),  # a real shortfall is not a full unit
-        # exact floor, no tolerance (decision 0011): 0.7 + 0.1 is 0.7999999999999999, i.e. 7 tenths
-        (0.7 + 0.1, 0.1, 1, None, 7),
+        (0.999999998, 1, 1, None, 0),  # a real shortfall (2e-9 > the 1e-9 epsilon) is not a full unit
+        (0.7 + 0.1, 0.1, 1, None, 8),  # 7.999999999999999 tenths: float noise, 8 full units
         (1e-6 * 3, 1e-6, 2, None, 6),
         (10, 1e-6, 1, 10, 10),  # 10,000,000 units, capped to 10
         (1e300, 1e-6, 1_000_000, 50, 50),  # huge quotient: capped before multiplying
@@ -762,9 +761,9 @@ def test_today_without_data_does_not_take_a_calendar_slot() -> None:
 @pytest.mark.parametrize(
     ("raw", "per", "xp", "cap", "expected"),
     [
-        (99_999_999.99995, 1, 1, None, 99_999_999),  # exact floor, no tolerance (§7.1 item 9)
+        (99_999_999.99995, 1, 1, None, 99_999_999),  # 5e-5 short: far above the 1e-9 epsilon
         (0.3, 0.1, 1, None, 3),  # the decimal values: 0.3 is three tenths
-        (2.9999999999999996, 1, 1, None, 2),
+        (2.9999999999999996, 1, 1, None, 3),  # 4e-16 short: within the epsilon (decision 0011 amended)
         (2, 1e-6, 1000, None, 2_000_000_000),  # fits BIGINT: no clamp below 10^12
         (10, 1e-6, 1_000_000, None, 10**12),  # 10^13 -> clamped at 10^12 (decision 0011)
         (10, 1e-6, 1, 10, 10),
@@ -772,17 +771,50 @@ def test_today_without_data_does_not_take_a_calendar_slot() -> None:
         (float("inf"), 1, 1, 7, 7),
     ],
 )
-def test_xp_floor_is_exact_and_clamped_at_10_to_the_12(
+def test_xp_floor_epsilon_and_clamped_at_10_to_the_12(
     raw: float, per: float, xp: int, cap: int | None, expected: int
 ) -> None:
     assert MAX_XP_PER_RULE_DAY == 10**12
     assert xp_for_rule(raw, per, xp, cap) == expected
 
 
+@pytest.mark.parametrize(
+    ("raw", "per", "xp", "cap", "expected"),
+    [
+        # floor(value / per + 1e-9), decision 0011 amended
+        (0.7 + 0.1, 0.1, 1, None, 8),
+        (99_999_999.99995, 1, 1, None, 99_999_999),
+        (1 - 1e-9 / 2, 1, 1, None, 1),  # 5e-10 short: within the epsilon
+        (1 - 2e-9, 1, 1, None, 0),  # 2e-9 short: a real shortfall
+        (-0.1, 0.1, 1, None, 0),  # negative values give 0 ...
+        (-1e-12, 1e-6, 1, None, 0),  # ... even when the epsilon would lift the quotient
+        # cap / clamp interplay: the epsilon-floored units feed `daily_cap`, then the 10^12 clamp
+        (0.7 + 0.1, 0.1, 10, 80, 80),  # 8 units x 10 = 80, exactly the cap
+        (0.7 + 0.1, 0.1, 10, 75, 75),  # 80 > cap 75
+        (0.7 + 0.1, 0.1, 10, 1000, 80),  # under the cap: the epsilon's 8th unit counts
+        (0.7 + 0.1, 1e-6, 10**7, None, 10**12),  # 800,000 units x 10^7 = 8 x 10^12 -> clamp 10^12
+        (0.7 + 0.1, 1e-6, 10**7, 10**13, 10**12),  # a cap above 10^12 does not lift the clamp
+        (0.7 + 0.1, 1e-6, 10**6, None, 800_000_000_000),  # 8 x 10^11: below the clamp, exact
+    ],
+)
+def test_xp_floor_epsilon_cases(raw: float, per: float, xp: int, cap: int | None, expected: int) -> None:
+    assert xp_for_rule(raw, per, xp, cap) == expected
+
+
+def test_full_units_epsilon_is_absolute_on_the_quotient() -> None:
+    assert full_units(0.7 + 0.1, 0.1) == 8
+    assert full_units(99_999_999.99995, 1) == 99_999_999
+    # absolute, not relative: a 5e-5 shortfall stays short even on a quotient of 10^8
+    assert full_units(100_000_000 - 5e-5, 1) == 99_999_999
+
+
 def test_exact_floor_in_an_evaluation() -> None:
     rules = make_rules(xp=[{"id": "x", "metric": "steps", "per": 1, "xp": 1}])
     ev = evaluate(rules, {D0: {"steps": md(99_999_999.99995)}}, D0)
     assert ev.days[0].ledger[0].xp == 99_999_999
+    rules = make_rules(xp=[{"id": "x", "metric": "steps", "per": 0.1, "xp": 1}])
+    ev = evaluate(rules, {D0: {"steps": md(0.7 + 0.1)}}, D0)
+    assert ev.days[0].ledger[0].xp == 8
 
 
 def test_not_equal_is_exactly_not_equal() -> None:

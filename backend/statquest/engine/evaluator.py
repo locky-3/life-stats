@@ -16,10 +16,12 @@ titles, deltas); rounding happens only when results are persisted/presented (see
 Comparisons `==`, `<=`, `>=` tolerate float noise with a relative tolerance of 1e-9; `!=` is `not ==`;
 `<` and `>` are strict (§7.1 item 10).
 
-Numeric range (§7.1 item 9, decision 0011): `floor(value / per)` is exact (no tolerance), computed on
-the decimal values (the shortest decimal that round-trips each float, i.e. what the rules file and the
-metrics say); XP per rule per day is clamped at 10^12; levels stop at 1000 (shown as 0/0 progress); a
-level's cost is `round(base_xp * growth^(n-1))` computed exactly up to 10^15 and clamped above.
+Numeric range (§7.1 item 9, decision 0011 amended): XP rule units are `floor(value / per + 1e-9)`,
+a fixed absolute epsilon on the quotient (computed on the decimal values: the shortest decimal that
+round-trips each float, i.e. what the rules file and the metrics say), so float sums such as 0.7 + 0.1
+per 0.1 keep their unit while 99,999,999.99995 per 1 is still 99,999,999; XP per rule per day is
+clamped at 10^12; levels stop at 1000 (shown as 0/0 progress); a level's cost
+is `round(base_xp * growth^(n-1))` computed exactly up to 10^15 and clamped above.
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ MAX_LEVEL = 1000
 """Highest character/stat level (the rules accept `min_level`/`level.gte` up to 1000). At the cap,
 `xp_into_level` and `xp_for_next_level` are both 0."""
 MAX_XP_PER_RULE_DAY = 10**12
+FLOOR_EPSILON = Fraction(1, 10**9)  # absolute, added to value / per before flooring (decision 0011)
 """XP one rule can grant on one day (decision 0011); larger results are clamped."""
 MAX_LEVEL_COST = 10**15
 """A level's cost is exact up to this and clamped above it (decision 0011)."""
@@ -340,16 +343,17 @@ def input_score(raw: float | None, inp: StatInputRule) -> float:
 
 
 def full_units(raw: float, per: float) -> int:
-    """Exact floor(raw / per) for raw >= 0 and per > 0 (§7.1 item 9: no tolerance).
+    """`floor(raw / per + 1e-9)` for raw >= 0 and per > 0 (§7.1 item 9, decision 0011 amended).
 
-    Computed on the decimal values, so 0.3 per 0.1 is 3 and 99,999,999.99995 per 1 is 99,999,999;
-    0.7 + 0.1 (= 0.7999999999999999) per 0.1 is 7.
+    The quotient is computed exactly on the decimal values, then a fixed absolute epsilon of 1e-9 is
+    added before flooring: 0.3 per 0.1 is 3, 0.7 + 0.1 (= 0.7999999999999999) per 0.1 is 8, and
+    99,999,999.99995 per 1 is 99,999,999 (a 5e-5 shortfall is far above the epsilon).
     """
-    return math.floor(_exact(raw) / _exact(per))
+    return math.floor(_exact(raw) / _exact(per) + FLOOR_EPSILON)
 
 
 def xp_for_rule(raw: float, per: float, xp: int, daily_cap: int | None) -> int:
-    """`floor(value / per) * xp` (negative values give 0), then `daily_cap` (§7.1 item 9), and never
+    """`floor(value / per + 1e-9) * xp` (negative values give 0), then `daily_cap` (§7.1 item 9), and never
     more than MAX_XP_PER_RULE_DAY (10^12, decision 0011)."""
     if not raw > 0 or not per > 0 or xp <= 0:  # also rejects NaN
         return 0

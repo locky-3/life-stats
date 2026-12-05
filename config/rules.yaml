@@ -164,8 +164,9 @@ stats:
 #  Every full `per` units of a metric in a day grants `xp`.
 #  `stat` (optional) grants the same amount as XP for that stat's level.
 #  `daily_cap` (optional) limits the XP one rule can give per day.
-#  Full units are counted exactly (9,999.9 steps per 1,000 = 9 units); `per` is
-#  at least 0.000001 and one rule never gives more than 10^12 XP a day.
+#  Full units are floor(value / per + 0.000000001): 9,999.9 steps per 1,000 = 9
+#  units, while 0.7 + 0.1 per 0.1 = 8 (float noise does not lose a unit); `per`
+#  is at least 0.000001 and one rule never gives more than 10^12 XP a day.
 #  ids: lower case snake_case, unique.
 # -----------------------------------------------------------------------------
 xp:

@@ -143,7 +143,7 @@ outside them the result is clamped as stated (no error, no overflow).
 | What | Rule | Example |
 |---|---|---|
 | `version` | the whole number `1` (`1.0` is an error) | `version: 1` |
-| XP rule units | `floor(value / per)`, exact, computed on the decimal numbers as written (no rounding up) | 99,999,999.99995 steps per 1 → 99,999,999 units; 0.3 per 0.1 → 3 |
+| XP rule units | `floor(value / per + 1e-9)`: the quotient of the decimal numbers as written, plus a fixed absolute 10^-9 so float sums keep their unit | 0.7 + 0.1 per 0.1 → 8 units; 99,999,999.99995 steps per 1 → 99,999,999 units; 0.3 per 0.1 → 3 |
 | `per` | at least 0.000001 (`1e-6`), at most 10^12; smaller is a validation error | `per: 0.5` |
 | XP per rule per day | `units × xp`, then `daily_cap`, and never more than 10^12 | `per: 0.000001, xp: 1000`, value 2 → 2,000,000,000 XP |
 | Level cost | `round(base_xp × growth^(n−1))`, half up, at least 1, exact up to 10^15 and 10^15 above that | base 100, growth 1.15: 100, 115, 132, 152; base 1, growth 2: level 50 costs 562,949,953,421,312, level 51+ costs 10^15 |
@@ -276,4 +276,31 @@ reads: stored 0.02s, first after midnight 0.09s, cached 0.02s, 9999-12-31 0.07s,
 $ gitleaks detect --no-banner --redact
 INF no leaks found
 $ git diff --check main...HEAD   -> clean
+```
+
+## Fix round 2b (decision 0011 amended)
+
+- **XP floor epsilon:** `full_units` is now `floor(value / per + 1e-9)`: the quotient is still computed exactly on the
+  decimal values (`Fraction`), then the fixed absolute `FLOOR_EPSILON = 1e-9` is added before flooring. 0.7 + 0.1 per 0.1 → 8;
+  99,999,999.99995 per 1 → 99,999,999; negatives → 0; daily_cap, then the 10^12 clamp, apply to the floored units as before.
+- **Tests:** `test_xp_for_rule_precision_and_overflow` restores `0.7 + 0.1` per `0.1` → 8 (the fix-round-2 change is reverted).
+  New `test_xp_floor_epsilon_cases` (12 cases: the two required values, ±epsilon boundary, two negatives, six cap/clamp
+  interplay cases), `test_full_units_epsilon_is_absolute_on_the_quotient`, and `test_exact_floor_in_an_evaluation` also checks
+  0.7 + 0.1 per 0.1 = 8 XP end to end. `test_xp_floor_is_exact_and_clamped_at_10_to_the_12` renamed to
+  `test_xp_floor_epsilon_and_clamped_at_10_to_the_12`.
+- **Expected values changed by the amendment (not weakening):** `2.9999999999999996` per 1 was 2 (exact floor) and is now 3
+  (4e-16 short, within the epsilon). The original case `0.9999999995` per 1 → 0 ("a real shortfall") contradicts the amended
+  formula (0.9999999995 + 1e-9 ≥ 1); its intent is kept with `0.999999998` per 1 → 0 (2e-9 short), and the new table pins both
+  sides of the boundary (`1 − 5e-10` → 1, `1 − 2e-9` → 0).
+- Docs: evaluator module/function docstrings, `config/rules.yaml` XP comment and the cookbook "Numbers" table updated.
+  Contract files untouched (identical to main).
+
+```
+$ cd backend && uv sync --locked && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+All checks passed!
+65 files already formatted
+Success: no issues found in 38 source files
+499 passed, 2 warnings
+$ gitleaks detect --no-banner --redact
+INF no leaks found
 ```
