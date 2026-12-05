@@ -30,3 +30,25 @@ and read every GameService method.
 VERDICT: REQUEST_CHANGES
 1. Incomplete-day semantics per decision 0005 (missing inputs on the current day = skip; exclude today from the window when no input has data) + tests.
 2. Add ≥ 1 positive buff with `offset_days: 1` to the default rules (e.g. `momentum`) + a test that it activates.
+
+---
+
+# Round 2 (orchestrator) — head c1d9e2c (rebased on main incl. ws-core, ws-connectors-a, decision 0010)
+
+Full backend suite on the rebased branch: 390 passed. Integration trial: merged mock (`pull(None)`, 90 days)
+→ `upsert_events` → `create_game_service(..., config/rules.yaml)` → `recompute()`:
+
+| tz | recompute | level / title | morning buffs |
+|---|---|---|---|
+| Europe/Warsaw | ok, 1.7 s, 90 days | L24 "Hero of Habits" | sleep_deprived (debuff), momentum, runners_high |
+| America/Los_Angeles | ok, 1.6 s, 90 days | L24 | sleep_deprived, stuffy_air (debuffs), momentum |
+
+- Decision 0005: base values hold in the morning (e.g. VIT base 92.9, Δ7d −1.6; INT drop is exactly the ×0.8
+  debuff modifier, base unchanged) — the round-1 "everything sags in the morning" effect is gone.
+- `momentum` (offset_days: 1) is active alongside `sleep_deprived` → both kinds visible on the demo sheet.
+- `HistoryDay.buff_kinds` filled for every id (decision 0006).
+- Pacing: L24 after 90 days (was L29) — fine.
+
+Round-1 items 1–2 (save/recompute serialisation, `offset_days: 1` buff) verified.
+
+VERDICT: APPROVE
