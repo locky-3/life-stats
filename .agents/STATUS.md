@@ -6,14 +6,15 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 |---|---|---|---|---|
 | ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | — |
 | ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @64b06cf | 2 · fix round 1 (relaunched) | Claude fixing 8 items; interrupted WIP kept on wip/ws-engine-fix-r1 |
-| ws-connectors-a | Codex / gpt-6.2-sol (high) | feat/ws-connectors-a @0a9183c | 2 · re-review r2 | Fix r1 done (90 tests, 0 xfail). Claude re-review running; orchestrator r2 check |
+| ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 162 tests, gitleaks green. Follow-up queued (decision 0009) |
 | ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @3b50f79 | 2 · fix round 1 | Codex: REQUEST_CHANGES (6). Orchestrator: REQUEST_CHANGES (0006). Claude fixing |
 | ws-connectors-b | Codex / gpt-6.2-sol (high) | feat/ws-connectors-b @6c74a7d | 2 · review | Claude review running; orchestrator review next |
-| ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @527850a | 1 · paused (partial) | Docker/compose/.env.example done; relaunch when a slot frees |
+| ws-devops-docs | Claude / claude-opus-5-5 (high) | feat/ws-devops-docs @527850a | 1 · building (resumed) | Continue from partial: CI, e2e, Makefile, README, CONNECTORS.md |
 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- **ws-connectors-a merged** → integration → main (7d52052), pushed. Devops builder resumed. Decision 0009 (mock forced workout follow-up).
 - Claude usage limit hit (~17:xx); engine fix r1 + devops builder failed mid-run. After reset (18:20) relaunched: engine fix r1, connectors-a re-review r2, connectors-b review, frontend fix r1. Devops queued (4-agent cap). ws-connectors-a fix r1 done (0a9183c). Codex frontend review: REQUEST_CHANGES (6).
 - **ws-core merged** → integration → main (bae788a), pushed to origin. Codex frontend review launched.
 - ws-connectors-a Claude review: REQUEST_CHANGES (3 data-loss bugs with xfails) → fix r1 launched (Codex).
@@ -38,5 +39,6 @@ _none_
 - [0005](decisions/0005-incomplete-today.md): incomplete current day
 - [0006](decisions/0006-history-buff-kinds.md): HistoryDay.buff_kinds
 - [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
+- [0009](decisions/0009-mock-forced-workout.md): demo mock follow-up
 - [0008](decisions/0008-incremental-merge-gate.md): merge gate until e2e exists
 - [ADR 0001](../docs/ADR/0001-architecture-baseline.md): architecture baseline
