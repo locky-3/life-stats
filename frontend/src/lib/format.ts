@@ -160,16 +160,22 @@ export function formatRelative(iso: string | null | undefined, now: Date = new D
   return then.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-/** Local datetime-local input value ("2026-12-05T14:30") → ISO string with the local offset. */
+/**
+ * Local datetime-local input value ("2026-12-05T14:30") → ISO string with the local offset.
+ * Wall times that do not exist locally (skipped by a DST change, e.g. 02:30 on the spring-forward
+ * night) return null instead of being silently shifted by an hour.
+ */
 export function localInputToISO(value: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
+  const wall = value.length === 16 ? `${value}:00` : value;
   const offsetMin = -date.getTimezoneOffset();
   const sign = offsetMin >= 0 ? "+" : "-";
   const abs = Math.abs(offsetMin);
   const pad = (n: number) => String(n).padStart(2, "0");
   const base = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  if (base !== wall) return null;
   return `${base}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
 

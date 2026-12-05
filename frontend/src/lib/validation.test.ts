@@ -60,6 +60,16 @@ describe("validateManualEntry", () => {
 
   it("validates times", () => {
     expect(v({ kind: "sleep", value: "400", ts: "nope" }).errors.ts).toBe("Invalid date/time.");
+    const tz = process.env.TZ;
+    process.env.TZ = "Europe/Warsaw";
+    try {
+      expect(v({ kind: "sleep", value: "400", ts: "2026-03-29T02:30" }).errors.ts).toMatch(
+        /does not exist here/,
+      );
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
     expect(v({ kind: "sleep", value: "400", ts: "2999-01-01T00:00" }).errors.ts).toBe(
       "That's in the future.",
     );

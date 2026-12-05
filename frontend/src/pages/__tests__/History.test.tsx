@@ -10,7 +10,7 @@ describe("History (/history)", () => {
     renderRoute("/history");
     const chart = await screen.findByTestId("history-chart");
     expect(chart).toHaveAttribute("aria-label", expect.stringMatching(/Strength \d+ → \d+/));
-    expect(screen.getByRole("radio", { name: "30 days" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "30 days" })).toBeChecked();
     // One line per stat, drawn in the stat's API colour.
     const lines = chart.querySelectorAll(".recharts-line-curve");
     expect(lines).toHaveLength(5);
@@ -74,8 +74,19 @@ describe("History (/history)", () => {
     await waitFor(() =>
       expect(seen.some((s) => s.start === "2025-12-06" && s.end === "2026-12-05")).toBe(true),
     );
-    expect(screen.getByRole("radio", { name: "1 year" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "1 year" })).toBeChecked();
     server.events.removeAllListeners();
+  });
+
+  it("moves the range selection with the arrow keys (native radio group)", async () => {
+    renderRoute("/history");
+    await screen.findByTestId("history-chart");
+    const thirty = screen.getByRole("radio", { name: "30 days" });
+    thirty.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByRole("radio", { name: "90 days" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "90 days" })).toHaveFocus();
+    expect(screen.getByRole("group", { name: "Time range" })).toBeInTheDocument();
   });
 
   it("explores daily metrics for a chosen kind", async () => {

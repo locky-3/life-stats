@@ -163,4 +163,19 @@ describe("dates", () => {
     expect(localInputToISO("")).toBeNull();
     expect(toLocalInputValue(new Date(2026, 11, 5, 9, 7))).toBe("2026-12-05T09:07");
   });
+
+  it("rejects wall times skipped by a DST change instead of shifting them", () => {
+    const tz = process.env.TZ;
+    process.env.TZ = "Europe/Warsaw";
+    try {
+      expect(localInputToISO("2026-03-29T02:30")).toBeNull();
+      expect(localInputToISO("2026-03-29T03:30")).toBe("2026-03-29T03:30:00+02:00");
+      expect(localInputToISO("2026-03-29T01:59:59")).toBe("2026-03-29T01:59:59+01:00");
+      // The repeated autumn hour exists, so it is accepted.
+      expect(localInputToISO("2026-10-25T02:30")).toMatch(/^2026-10-25T02:30:00\+0[12]:00$/);
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+  });
 });

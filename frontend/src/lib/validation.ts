@@ -54,13 +54,13 @@ export function validateManualEntry(
   let ts: string | null = null;
   if (form.ts) {
     ts = localInputToISO(form.ts);
-    if (!ts) errors.ts = "Invalid date/time.";
+    if (!ts) errors.ts = invalidTimeMessage(form.ts);
     else if (new Date(ts).getTime() > Date.now() + 5 * 60_000) errors.ts = "That's in the future.";
   }
   let endTs: string | null = null;
   if (form.endTs) {
     endTs = localInputToISO(form.endTs);
-    if (!endTs) errors.endTs = "Invalid date/time.";
+    if (!endTs) errors.endTs = invalidTimeMessage(form.endTs);
     else if (ts && new Date(endTs) < new Date(ts)) errors.endTs = "End must be after the start.";
   }
 
@@ -79,6 +79,12 @@ export function validateManualEntry(
       note: note || null,
     },
   };
+}
+
+function invalidTimeMessage(value: string): string {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value) && !Number.isNaN(new Date(value).getTime())
+    ? "This time does not exist here (clocks skip it for daylight saving). Pick another time."
+    : "Invalid date/time.";
 }
 
 /** Server cap on `RulesIn.text` (pydantic `max_length`, counted in code points). */

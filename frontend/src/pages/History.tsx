@@ -36,29 +36,31 @@ const tooltipStyle = {
   itemStyle: { color: "#efe9f7" },
 };
 
+/** Native radios: arrow keys move the selection and the group is a single Tab stop. */
 function RangePicker({ value, onChange }: { value: Range; onChange: (r: Range) => void }) {
   return (
-    <div
-      role="radiogroup"
-      aria-label="Time range"
-      className="flex rounded-lg border border-rim bg-night p-0.5"
-    >
+    <fieldset className="flex rounded-lg border border-rim bg-night p-0.5">
+      <legend className="sr-only">Time range</legend>
       {RANGES.map((r) => (
-        <button
+        <label
           key={r}
-          type="button"
-          role="radio"
-          aria-checked={value === r}
-          data-testid={`range-${r}`}
-          onClick={() => onChange(r)}
-          className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
+          className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-gold ${
             value === r ? "bg-surface-3 text-gold-bright" : "text-muted hover:text-ink"
           }`}
         >
+          <input
+            type="radio"
+            name="history-range"
+            value={r}
+            checked={value === r}
+            onChange={() => onChange(r)}
+            data-testid={`range-${r}`}
+            className="sr-only"
+          />
           {r === 365 ? "1 year" : `${r} days`}
-        </button>
+        </label>
       ))}
-    </div>
+    </fieldset>
   );
 }
 
