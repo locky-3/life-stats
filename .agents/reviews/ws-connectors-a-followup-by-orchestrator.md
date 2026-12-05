@@ -13,3 +13,12 @@ the second scheduled pull (same id, re-seeded value) → no debuff for most new 
 
 VERDICT: REQUEST_CHANGES
 1. Keep the install-day short night across later pulls of that day (Claude's xfail test must pass un-xfailed).
+
+---
+
+# Round 2 (orchestrator) — head 9d1fbcf
+
+Spot check (time_machine, Europe/Warsaw): 60 install days at 10:00, then pulls at +15 min and +12 h with the
+returned state → the install-day short night (< 6 h) is still present in 120/120 checks. Author: 229 tests green.
+
+VERDICT: APPROVE
