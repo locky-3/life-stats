@@ -1,0 +1,33 @@
+# secrets & local data — never commit
+.env
+.env.*
+!.env.example
+data/
+*.duckdb
+*.duckdb.wal
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+backend/dbt/target/
+backend/dbt/dbt_packages/
+backend/dbt/logs/
+logs/
+
+# node
+node_modules/
+frontend/dist/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# agents: raw logs are large and noisy; reports/reviews are kept
+.agents/logs/
+
+.DS_Store
