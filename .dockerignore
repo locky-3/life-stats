@@ -1,0 +1,45 @@
+# Keep the build context small and secret-free. The Dockerfile only needs
+# frontend/, backend/ and config/.
+
+# secrets and local data: never in an image
+.env
+.env.*
+!.env.example
+data/
+**/*.duckdb
+**/*.duckdb.wal
+
+# VCS, agents, docs, tests that the image does not need
+.git
+.github
+.agents
+docs
+e2e
+scripts
+*.md
+!frontend/README.md
+
+# python
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+backend/tests
+backend/dbt/target
+backend/dbt/dbt_packages
+backend/dbt/logs
+**/logs
+.coverage
+htmlcov
+
+# node
+**/node_modules
+frontend/dist
+frontend/docs
+**/playwright-report
+**/test-results
+**/*.tsbuildinfo
+
+.DS_Store
