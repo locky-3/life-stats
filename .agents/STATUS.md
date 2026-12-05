@@ -1,6 +1,6 @@
 # Status board
 
-_Last updated: 2026-12-06 macOS client merged._
+_Last updated: 2026-12-06 macOS follow-up merged._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
@@ -11,7 +11,8 @@ _Last updated: 2026-12-06 macOS client merged._
 | ws-connectors-b | Codex / Claude review | main @2a94d89 | 3 · merged | Claude and orchestrator approved. |
 | ws-devops-docs | Claude Opus; Codex takeover | integration | 3 · integrated | Three review rounds complete. Codex and orchestrator approved. |
 | macos-backend | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Desktop reads (CONTRACTS §11, decision 0013). Claude r2 APPROVE + orchestrator. |
-| macos-app | Claude Opus 5.5 / Codex gpt-6.2-sol review | main | 3 · merged | Native SwiftUI client. Codex r3 REQUEST_CHANGES (sync deadline) → merged by decision 0014; follow-up queued. |
+| macos-app | Claude Opus 5.5 / Codex gpt-6.2-sol review | main | 3 · merged | Native SwiftUI client. Codex r3 REQUEST_CHANGES (sync deadline) → merged by decision 0014. |
+| macos-app-followup | Claude Opus 5.5 + Claude Sonnet 5.5 / Codex review | main | 3 · merged | Total-time transport deadline, button released before reload, strict noon sleep filter. Codex r1 REQUEST_CHANGES → r2 APPROVE. 69 Swift checks. |
 
 The combined candidate (including the pending demo cleanup) passed 513 backend tests, 178 frontend tests,
 14 script tests, 11 Playwright tests, lint, type checks, the production build and Gitleaks. Playwright passed
@@ -25,6 +26,7 @@ The same clone booted a default demo on localhost and produced a character with 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- **macos-app-followup merged** (2026-12-06): closes decision 0014. Gate: 69/69 Swift checks, release build, signed .app, gitleaks. Open follow-up (docs nit): state that polling starts when the 202 is decoded. Proposal: Apple Health range delete/import cut-off (awaiting user).
 - **macOS client merged** (2026-12-06): macos-backend (Codex; Claude Sonnet r1 REQUEST_CHANGES → r2 APPROVE) and macos-app (Claude Opus; Codex r1/r2/r3 REQUEST_CHANGES → decision 0014). Integration gate: 563 backend tests, 57 Swift checks, release build, signed .app, gitleaks. Docker smoke of the app not run (Colima down).
 - Codex took over outstanding Opus fixes after the rate limit. A disposable candidate combines engine, frontend, DevOps and demo cleanup for full local testing while reviews proceed. No push.
 - ws-engine fix r2 done (6b0009b, 486 tests). Exact floor gave 0.7+0.1 per 0.1 → 7; decision 0011 amended to floor(q + 1e-9) (9f2a413) → fix r2b (Claude).
