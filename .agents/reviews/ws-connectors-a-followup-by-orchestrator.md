@@ -7,3 +7,9 @@ Own check (fresh first pull, Europe/Warsaw): last night 22:21 → 04:00 = 339 mi
 today), yesterday's workout 51 min, no event ends in the future. Diff: 6 files, within ws-connectors-a paths.
 
 VERDICT: APPROVE
+
+**Superseded:** my check only looked at the first pull. Claude showed the install-day short night is overwritten by
+the second scheduled pull (same id, re-seeded value) → no debuff for most new users. I withdraw the APPROVE.
+
+VERDICT: REQUEST_CHANGES
+1. Keep the install-day short night across later pulls of that day (Claude's xfail test must pass un-xfailed).
