@@ -171,6 +171,9 @@ are the exception: they are token-protected because users expose them to their p
   PULL/STREAM connector other than `mock`, or a PUSH connector (other than `manual`) that has resolved settings,
   is named in `STATQUEST_CONNECTORS`, or is `webhook` with `STATQUEST_WEBHOOK_TOKEN` set (decision 0003). Otherwise a connector is enabled when it is
   configured and (when `STATQUEST_CONNECTORS` is set) listed in that comma-separated allowlist.
+* Demo cleanup (decision 0012): at startup, when demo mode resolves to **off** and `raw_events` holds rows with
+  `source = 'mock'`, core deletes them and the `mock` row in `connector_state` (sync history may stay), logs one INFO
+  line with the count, and schedules a recompute. With demo on, nothing is deleted.
 
 ## 5. Settings (env vars, all read by `statquest.core.settings`)
 
