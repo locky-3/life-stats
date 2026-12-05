@@ -5,7 +5,7 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
 | ws-core | Codex / gpt-6.2-sol (high) | main @bae788a | ✅ 3 · merged + pushed | Follow-up queued: demo cleanup (decision 0012) |
-| ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @929022b | 2 · fix round 2 | Codex r2: REQUEST_CHANGES (5; #5 narrowed by decision 0011). Orchestrator r2: APPROVE (superseded by Codex findings). Claude fixing |
+| ws-engine | Claude / claude-opus-5-5 (high) | feat/ws-engine @6b0009b | 2 · fix round 2b | Fix r2 done (486 tests). Decision 0011 amended (floor epsilon) → small addendum by Claude, then Codex final re-review |
 | ws-connectors-a | Codex / gpt-6.2-sol (high) | main @7d52052 | ✅ 3 · merged + pushed | Follow-up 9d1fbcf: fix r1 done, orchestrator APPROVE (r2), Claude re-review running |
 | ws-frontend | Claude / claude-opus-5-5 (high) | feat/ws-frontend @a858804 | 2 · re-review r3 (final) | Fix r2 done (172 tests). Orchestrator APPROVE. Codex final re-review running |
 | ws-connectors-b | Codex / gpt-6.2-sol (high) | main @2a94d89 | ✅ 3 · merged + pushed | Claude APPROVE (r2), orchestrator APPROVE (r2); integration: 221 tests, gitleaks green |
@@ -14,6 +14,7 @@ _Last updated: 2026-12-05 18:40 (Claude jobs relaunched after usage-limit reset)
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation); see PLAN.md › Mechanics.
 
 ## Phase log
+- ws-engine fix r2 done (6b0009b, 486 tests). Exact floor gave 0.7+0.1 per 0.1 → 7; decision 0011 amended to floor(q + 1e-9) (9f2a413) → fix r2b (Claude).
 - ws-frontend fix r2 done (a858804) → orchestrator APPROVE, Codex re-review r3 (final) launched.
 - connectors-a follow-up: Claude REQUEST_CHANGES (install-day short night overwritten by 2nd pull) → Codex fix r1 (9d1fbcf) → orchestrator r2 APPROVE, Claude re-review r2 running.
 - ws-devops-docs built (d5b4bd8; local trial e2e 11/11) → Codex review launched. Proposal demo-data-cleanup accepted (decision 0012, contract §4 amended); ws-core follow-up queued.
