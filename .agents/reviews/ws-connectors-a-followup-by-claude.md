@@ -1,24 +1,29 @@
-# Review: ws-connectors-a-followup by claude
+# Review: ws-connectors-a-followup by claude (round 2)
 
-Reviewed head: `e9b9afc` (`feat/ws-connectors-a-followup`), against decision 0009 and the author report.
+Reviewed head: `9d1fbcf` (`feat/ws-connectors-a-followup`, rebased on `main` @ `193d263`).
 
-## Summary
+## Round 1
 
-The follow-up solves the problem it was created for. Forced workouts no longer pile up in long-running
-demos: in hourly simulations over 30 days, including DST changes, the workout days in the live store match
-a fresh 90-day pull, and completed nights return to their seeded values under stable IDs. The doc changes
-are accurate.
+I reviewed `e9b9afc` and requested changes for one blocker. **B1:** the first-sync short night
+(`{today}:sleep`, under 6 h) was overwritten by the seeded night on the next scheduled pull, 15 minutes
+later. The `sleep_deprived` debuff then disappeared on about 50 of 60 install days. The demonstration
+test `test_install_day_short_night_survives_the_next_scheduled_pull` was committed as
+`xfail(strict=True)`. The minor findings were: m1, the 30-day simulation never crossed DST; m2, the test
+depended on a seeded rest day with no comment saying so. The nit n1 asked for `mock.md` updates.
 
-One regression is blocking. The short-night guarantee now applies only to the first pull, but the next
-scheduled pull (15 minutes later) regenerates today's `{day}:sleep` from the seed and overwrites it under
-the same ID. When a fresh install happens after the seeded wake time (about 05:00 to 07:30 local), the
-`sleep_deprived` debuff is gone after the second sync on most days. The pre-follow-up code forced today's
-short night on every pull, so this problem did not exist before. After about 10:30 local the other
-default debuffs rarely fire, so the demo usually shows no debuff at all. That breaks the CONTRACTS.md §5
-mock requirement "Must produce at least one buff and one debuff in the default rules". It also breaks
-the accepted ws-connectors-a criterion (orchestrator review: "a debuff is active *today* … at any time
-of day"). Decision 0009 asked for the short night to stay *shown* and only the accumulation to stop. The
-sleep never accumulated, because it always used the same ID.
+## Summary of the fix
+
+`MockConnector.pull` (`backend/statquest/connectors/mock/__init__.py:200-214`) works out the short
+night's wake time on the first sync: `min(local midnight + 4 elapsed h, now)`. It stores that time as
+`install_sleep_end` in connector state. Later pulls reuse it only while the stored wake falls on
+today's local date. With the seeded `short_minutes` for that day, they rebuild the same event: same
+`ts`, `end_ts`, value and ID `{day}:sleep`. After local midnight the key is no longer carried over, and
+the next pull that regenerates the install day writes the seeded night back under the same ID. The
+workout guarantee still applies only to the first sync. This is a sound, minimal design. The guarantee
+is a single event for a single day, so nothing can build up.
+
+**B1 is fixed.** The round-1 test now runs without `xfail`. It also checks that the event is identical
+and is emitted again, and it adds a 02:00 install on the Warsaw DST day.
 
 ## Check results (run by me, uv in `backend/`, offline)
 
@@ -28,94 +33,89 @@ sleep never accumulated, because it always used the same ID.
 | `ruff check .` | All checks passed! |
 | `ruff format --check .` | 52 files already formatted |
 | `mypy` | Success: no issues found in 33 source files |
-| `pytest` (author head) | 224 passed, 2 warnings |
-| `pytest` (with my review test) | 224 passed, 4 xfailed, 2 warnings |
+| `pytest` (author head `9d1fbcf`) | 229 passed, 2 warnings |
+| `pytest` (with my added test) | 230 passed, 2 warnings |
 | `gitleaks detect --no-banner --redact` | no leaks found |
+| `git diff --check main...HEAD` | clean |
 
-Scope: `git diff --stat main...feat/ws-connectors-a-followup` touches only
-`backend/statquest/connectors/mock/__init__.py`, `backend/tests/connectors/mock/test_mock.py`,
-`docs/connectors/{github,mock,wakatime}.md` and the report. All are ws-connectors-a owned paths. No
-dependency, contract or schema changes.
+Scope: `git diff --stat main...feat/ws-connectors-a-followup` touches only the mock connector, its tests,
+`docs/connectors/{github,mock,wakatime}.md`, the report and this review. All of these are paths owned
+by ws-connectors-a. There are no changes to contracts, schemas or dependencies.
 
-## Verification of the requested points
+## Verification (my own simulations)
 
-1. **First-sync guarantees.** On `since is None`, the night ending today lasts `short_minutes` (310 to
-   345 minutes, under 6 h). It ends at `min(local midnight + 4 h elapsed, now)`, so it is never in the
-   future, and the `(end_ts or ts) <= now` filter still applies. The workout yesterday lasts at least
-   30 minutes. Pulls with `since` set get neither. I tested installs at 00:00, 02:00, 05:00, 08:00, 14:00
-   and 23:00, plus the DST days (Oct 25 and 26 Warsaw); all behave as described. **But the short night
-   only lasts until the next pull. See B1.**
-2. **Long-running demo.** I simulated a first sync followed by hourly pulls with
-   `since = previous pull`, upserted by ID for 30 days, then compared with a fresh pull at the end:
-   - Europe/Warsaw from 2026-10-10 (crosses Oct 25 DST): live 14/30 workout days vs fresh 15/30. The only
-     difference is the fresh pull's own forced workout on the last day. All 30 completed nights are
-     identical except the last one, which is the fresh pull's forced short night.
-   - America/New_York from 2026-10-20 (crosses Nov 1 DST): 12/30 vs 13/30, same pattern.
-   - Europe/Warsaw from 2026-03-15 (crosses Mar 29 DST): 11/30 vs 12/30, nights identical.
-   - UTC from 2026-10-26: 12/30 vs 12/30, nights identical.
-   - Warsaw, 15-minute pulls (the real mock interval): same as hourly.
+All simulations follow the runner's semantics: `since` is the start of the previous successful pull
+(`storage.last_pull_started_at`), the returned state is persisted, and events are upserted by
+`source_event_id`. Every pull also asserted that no event is in the future and that event IDs are unique
+within the pull.
 
-   No extra workout days appear in the live history; the 30/30 accumulation is fixed. Some other
-   readings differ between live and fresh (about 24 events). This comes from the pre-existing
-   `fitness_peak` anchoring at the first pull, not from this change.
-3. **IDs and idempotency.** Sleep stays `{day}:sleep`. The forced and seeded workouts share the start
-   time `at(16|18, 30)` and therefore the same ID; `test_guaranteed_workout_uses_the_seeded_workout_id`
-   covers this. Repeated pulls produce identical events.
-4. **Docs.** The `github.md` note on the hourly 30-day commit-search replay and its quota cost is
-   accurate. The `wakatime.md` link now points to the Wakapi README (`github.com/muety/wakapi#readme`)
-   instead of the unrelated wiki migration page; that is fine. `mock.md` describes the new behaviour
-   accurately, including the replacement of the first night by the seeded one, which is the problem
-   in B1.
-5. **Tests.** Nothing is skipped or weakened without reason. `test_incremental_is_today_so_far…` now
-   leaves out today's sleep before wake time and checks that it shows up later, which is correct
-   because the night has not ended. `bounded == fresh` was relaxed to "differ only in today's sleep and
-   yesterday's workout", which is correct because the bounded pull is no longer a first sync. The
-   midnight and rollover tests now use `since=None`.
+1. **Install-day short night stays all day.** I ran 60 consecutive install days, each installed at
+   10:00 Europe/Warsaw with 15-minute pulls until 23:59. The stored `{day}:sleep` stayed under 6 h and
+   identical to the first-sync event on **60/60** days. The orchestrator's spot check found the same
+   result.
+2. **Seeded history resumes after the install day.** I ran 30-day runs with 15-minute pulls:
+   Warsaw from 2026-10-10 (crosses Oct 25 DST), New York from 2026-10-20 (crosses Nov 1 DST), and Warsaw
+   from 2026-03-15 (crosses Mar 29 DST). Every completed night, including the install night, ends
+   identical to a fresh 90-day pull. `install_sleep_end` is gone from the state by the end.
+3. **No workout build-up.** Live workout days were 14 vs 15 fresh (Warsaw, October), 12 vs 13 (New York)
+   and 11 vs 12 (Warsaw, March). There are no workout days in the live history that a fresh pull lacks.
+   The one-day difference is the fresh pull's own guaranteed workout on the final day.
+4. **Install late in the evening (23:50, 30 days), with pulls into the next day.** The first sync ends
+   the short night at 04:00. After midnight, the next pull (`since` is the install day) restores the
+   seeded install-day night under the same ID and drops the state key. The next day's sleep appears once
+   it has ended. The 5 install nights that stay under 6 h are seeded short nights. This matches
+   `mock.md`.
+5. **Install before 04:00 on the DST day** (01:30, 2026-10-25 Warsaw). The night runs from 19:56 to 01:30
+   (334 min) and stays stable all day, through the repeated hour.
+6. **Connector state lost mid-day while `since` is still set.** No stored wake remains, so the seeded
+   night replaces the short night (437 min). This degrades gracefully: there is no crash and no
+   duplicate, and the first-sync guarantee is lost, which is expected. See note m1.
+7. **Timezone change between pulls** (Warsaw → London, Tokyo or New York, 2 h after a 09:00 install).
+   - London: the stored wake (02:00Z) is still today in the new zone, so the short night is kept.
+   - New York: the stored wake falls on the previous local date, so the seeded night is used.
+   - Tokyo: the night is kept until local midnight in Tokyo, then the seeded night is restored.
+
+   No future events appear and nothing crashes. Day-based IDs from the old zone can remain after a
+   zone change, but that is true of every mock event and did not start with this change.
+8. **Stable IDs.** Sleep uses `{day}:sleep`. The forced and the seeded workout share
+   `at(16|18, 30)` and therefore the same ID. Pulls repeated at the same instant return identical events.
+9. **Docs.** `docs/connectors/mock.md` now describes the behaviour accurately: a night under six hours
+   that ends four elapsed hours after local midnight, or at sync time if that comes first. It is the same
+   entry all day, and the seeded sleep comes back under the same ID after midnight. The workout guarantee
+   applies only to the first sync. The `github.md` and `wakatime.md` edits were already accurate in
+   round 1.
+10. **Tests.** The round-1 minors are addressed. The 30-day test now runs in Europe/Warsaw across the
+    Oct 25 repeated hour (721 elapsed hourly pulls). It asserts that no events are in the future and that
+    all 30 completed nights equal a fresh pull. The `bounded` test only excludes `install_sleep_end`
+    from the state comparison, which is justified. No test was skipped or weakened.
+
+### Test added on this branch
+
+`test_install_day_short_night_lasts_all_day_and_reverts_to_the_seed_after_midnight` (commit `97f49e3`).
+It covers an install at 10:00, then pulls at +15 min and 23:50: the short night is identical in each.
+A pull at 00:05 the next day then finds the key dropped and the install-day night equal to the seeded
+one (≥ 6 h). It passes on the author's code and locks in the all-day and after-midnight behaviour, which
+the original test checked only at +15 min.
 
 ## Findings
 
 ### Blocker / major
 
-**B1. The install-day short night (and with it the only reliable debuff) is overwritten on the second
-sync.** `backend/statquest/connectors/mock/__init__.py:207-211` (`short_sleep_until=now if first_sync and
-day == today`) with `:95-101`.
-
-Scenario: a fresh install at 14:00 Europe/Warsaw on 2026-10-01. The first pull stores `2026-10-01:sleep`
-with a value of about 316 (under 6 h), and `sleep_deprived` is active. At 14:15 the scheduled pull runs
-with `since=14:00`. It regenerates today, the seeded night has already ended, and it upserts
-`2026-10-01:sleep` with 437 minutes. The debuff is gone.
-
-How often: I installed at 10:00 on each of 60 consecutive days (Warsaw) and checked the second pull. The
-short night was replaced by a night of 6 h or more on **50 of 60** days. Installing before the seeded
-wake time only delays the same effect until about 05:00 to 07:30.
-
-The other default debuffs don't cover the gap. `stuffy_air` (CO2 avg > 1000) is only true for "today so
-far" until about 10:30. `couch_potato` needs a sick day yesterday, and `doomscrolling` never fires
-(screen time ≤ 290). So the demo usually shows no debuff, which violates CONTRACTS §5.
-
-A demonstration test is committed on this branch as
-`test_install_day_short_night_survives_the_next_scheduled_pull` (4 parametrised days,
-`xfail(strict=True)`; with `--runxfail` it fails with `assert 437.0 < 360`, `443.0`, `505.0`, …).
-
-Suggested fix (author's choice): store the guarantee in `state`, for example `{"short_night":
-{"day": "<install day>", "end": "<iso wake>"}}`. Then every pull that regenerates that day emits the same
-forced short night with the same `end_ts`, so the event is stable and never flips back. This is still a
-single day, so it cannot accumulate, and decision 0009's "later pulls follow the seeded history" still
-holds for every other day. Remove the `xfail` marker once it passes.
+None.
 
 ### Minor (suggestions, not required)
 
-- m1. `test_thirty_days_of_hourly_upserts_follow_seeded_workout_and_sleep_patterns` runs in the default
-  `UTC` timezone, so the 30-day simulation never crosses a DST change, although the report says the
-  replay covers DST. My Warsaw and New York simulations above show the behaviour is correct, but
-  parametrising the test with `Europe/Warsaw` would lock it in.
-- m2. `test_workout_guarantee_does_not_change_subsequent_replays` depends on 2026-10-25 being a seeded
-  rest day. That is fine for a fixed-date test, but a comment saying so would help the next reader.
+- m1. Interaction with decision 0012, not this branch's code. 0012 deletes the mock rows and
+  `connector_state`. If its implementation keeps the mock's `ok` rows in `sync_runs`, then turning demo
+  mode back on later passes a non-null `since` with an empty state. The mock then treats that pull as
+  incremental: it skips the first-sync guarantees, re-anchors `fitness_peak` to today, and backfills
+  only from the old `since` date instead of 90 days. The ws-core 0012 follow-up should also delete the
+  mock's `sync_runs`, or otherwise make `since` `None`, so the re-enabled demo gets a real first sync.
 
 ### Nit
 
-- n1. `mock.md` should be updated together with B1 (for example, "the install day's short night stays
-  for that day").
+- n1. `install_sleep_end` is checked with `wake.astimezone(zone).date() == today`, but nothing checks
+  that it is ≤ `now`. This can only matter if the state is edited by hand or the clock moves backwards,
+  and the `(end_ts or ts) <= now` filter already drops such an event. No change needed.
 
-VERDICT: REQUEST_CHANGES
-1. Keep the first-sync short night (sleep ending on the install day, < 6 h) stable across later pulls on that day, so the `sleep_deprived` debuff does not disappear at the next scheduled sync (B1); make `test_install_day_short_night_survives_the_next_scheduled_pull` pass and drop its `xfail`.
+VERDICT: APPROVE
