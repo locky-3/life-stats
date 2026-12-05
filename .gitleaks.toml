@@ -1,15 +1,4 @@
-# gitleaks configuration: the default rule set plus ONE narrow allowlist.
-#
-# Tests use obviously fake credentials such as `ghp_FAKE_TEST_TOKEN` or `waka_tok_FAKE_TEST_TOKEN`
-# (see .agents/tasks/_RULES.md). Only a detected secret that itself contains an upper-case `FAKE_`
-# segment is allowed. There is no path- or file-based allowlist: a real-looking secret fails anywhere,
-# including in tests.
 title = "Statquest gitleaks config"
 
 [extend]
 useDefault = true
-
-[[allowlists]]
-description = "Obvious test fakes: the secret contains an upper-case FAKE_ segment"
-regexTarget = "secret"
-regexes = ['''(?:^|_)FAKE_[A-Z0-9_]+$''']

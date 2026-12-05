@@ -21,7 +21,7 @@ It runs as a single container on your own machine. No account, no cloud, no tele
 
 ## Quickstart (2 minutes)
 
-You need Docker with Compose v2.24 or newer (Docker Desktop, Colima, OrbStack or plain Docker Engine).
+You need Docker with Compose v2.24.4 or newer (Docker Desktop, Colima, OrbStack or plain Docker Engine).
 
 ```bash
 git clone https://github.com/locky-3/life-stats.git statquest
@@ -157,15 +157,15 @@ the parts are pinned in [CONTRACTS.md](CONTRACTS.md).
 * **No telemetry.** No analytics, no external fonts or CDNs; the UI is served from the container. dbt's
   anonymous usage stats are off.
 * **Outbound requests** go only to the APIs of connectors *you* configure (GitHub, WakaTime, Spotify, Strava)
-  and your MQTT broker. Demo mode makes no network requests at all.
+  and your MQTT broker. The default demo with no real connectors configured makes no outbound requests.
 * **Secrets** come only from `.env`, are never logged, never returned by the API (the UI only shows whether a
   key is set) and are redacted from error messages.
 
 ## Security in one paragraph
 
-The UI and API have no login, so the port is bound to `127.0.0.1`. The API rejects cross-site browser
-requests. Push endpoints are the exception: they require a bearer token, compared in constant time, because
-they are meant to be reached from your phone. Exposing them beyond localhost is covered in
+The UI and API have no login, so the port is bound to `127.0.0.1`. The API guards browser requests that change data
+against cross-site request forgery. Push endpoints use a bearer token checked in constant time and can
+receive data from your phone. Exposing them beyond localhost is covered in
 [docs/security.md](docs/security.md), including a reverse-proxy setup that exposes only the push path over HTTPS.
 
 ## Development

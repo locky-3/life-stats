@@ -2,9 +2,8 @@
 # frontend/, backend/ and config/.
 
 # secrets and local data: never in an image
-.env
-.env.*
-!.env.example
+**/.env
+**/.env.*
 data/
 **/*.duckdb
 **/*.duckdb.wal

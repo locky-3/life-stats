@@ -4,7 +4,7 @@ import { API, getJson, marker } from "./api.ts";
 
 /** Replace the whole document in the CodeMirror editor. */
 async function setEditorText(page: Page, text: string): Promise<void> {
-  const content = page.getByTestId("rules-editor").locator(".cm-content");
+  const content = page.getByTestId("rules-editor").getByRole("textbox");
   await expect(content).toBeVisible();
   await content.click();
   await page.keyboard.press("ControlOrMeta+a");

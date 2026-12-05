@@ -134,7 +134,7 @@ criterion: {days: {when: {metric: mood, field: avg, op: ">=", value: 4}, gte: 10
 more). Save and your whole history is re-levelled.
 
 **Titles.** The first match from the top wins, so order them from rarest to most common and end with
-`{min_level: 1, title: …}`. `top_stat: INT` matches when INT is (one of) your highest stats that day.
+`{min_level: 1, title: …}`. `top_stat: INT` matches when INT is one of your highest stats that day and its value is positive.
 
 **Reason placeholders.** `{value}`, `{value_hm}` (minutes as "5h 10m"), `{target}`, `{target_hm}` and
 `{metric}`, all taken from the first comparison in `when`. Without `reason`, one is generated

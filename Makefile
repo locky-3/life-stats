@@ -113,12 +113,19 @@ e2e: ## Playwright against BASE_URL (default: the compose stack, started if need
 	@if [ "$(BASE_URL)" = "http://localhost:8080" ]; then $(MAKE) --no-print-directory up; fi
 	cd $(E2E) && BASE_URL=$(BASE_URL) npx playwright test
 
-e2e-ci: ## Fresh stack (empty volume) -> e2e -> tear down; what CI does
-	docker compose down --volumes
-	docker compose up --build --detach --wait
-	status=0; (cd $(E2E) && BASE_URL=$(BASE_URL) npx playwright test) || status=$$?; \
-	  if [ $$status -ne 0 ]; then docker compose logs statquest | tail -200; fi; \
-	  docker compose down --volumes; exit $$status
+e2e-ci: ## Start an isolated demo stack on a free port, run Playwright, and remove test data
+	@set -e; \
+	  project=statquest-e2e-$$$$; \
+	  export STATQUEST_E2E_IMAGE="statquest:$$project"; \
+	  compose=(docker compose --env-file /dev/null -p "$$project" -f docker-compose.yml -f e2e/compose.test.yml); \
+	  cleanup() { "$${compose[@]}" down --volumes; docker image rm "$$STATQUEST_E2E_IMAGE" >/dev/null 2>&1 || true; }; \
+	  trap cleanup EXIT; \
+	  trap 'exit 130' INT; trap 'exit 143' TERM; \
+	  "$${compose[@]}" up --build --detach --wait --wait-timeout 180; \
+	  address=$$("$${compose[@]}" port statquest 8080); \
+	  if ! (cd $(E2E) && BASE_URL="http://$$address" E2E_PUSH_CONFIGURED=1 npx playwright test); then \
+	    "$${compose[@]}" logs --no-color --tail 200 statquest; exit 1; \
+	  fi
 
 screenshots: ## Recapture docs/images/*.png from the running stack
 	cd $(E2E) && BASE_URL=$(BASE_URL) npm run screenshots

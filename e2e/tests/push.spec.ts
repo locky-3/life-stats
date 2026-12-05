@@ -3,9 +3,8 @@ import type { ErrorResponse, EventsPage } from "../../frontend/src/api/types.ts"
 import { API, getJson } from "./api.ts";
 
 // POST /connectors/{id}/push requires `Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN`.
-// In demo mode the token is unset, so push is disabled (503); with a token set, a missing or
-// wrong token is 401. Either way nothing may be ingested.
-const REJECTED = [401, 503];
+// The isolated test stack configures a token so CI exercises the authentication guard.
+const REJECTED = process.env.E2E_PUSH_CONFIGURED === "1" ? [401] : [401, 503];
 const PAYLOAD = { kind: "custom.e2e_push", value: 1, unit: "count", id: "e2e-push-must-not-land" };
 
 test("the push endpoint rejects a request without a token", async ({ request }) => {

@@ -56,7 +56,7 @@ services:
   # switching to `allow_anonymous false` with a password_file (and ideally TLS on 8883).
   # See docs/connectors/mqtt.md and docs/security.md.
   mosquitto:
-    image: eclipse-mosquitto:2.0.22
+    image: eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
     profiles: [mqtt]
     ports:
       - "127.0.0.1:1883:1883"

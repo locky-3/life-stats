@@ -6,7 +6,7 @@
 |---|---|---|
 | [uv](https://docs.astral.sh/uv/) | 0.13+ | Python deps and running everything Python. uv fetches Python 3.12 itself (`backend/.python-version`); never use the system `python3`. |
 | Node.js / npm | 22+ | frontend (Vite, React, TypeScript) and the Playwright e2e suite |
-| Docker + Compose | Engine 25+, Compose 2.24+ | the image and `make up` / `make e2e` (Docker Desktop, Colima or OrbStack on macOS) |
+| Docker + Compose | Engine 25+, Compose 2.24.4+ | the image and `make up` / `make e2e` (Docker Desktop, Colima or OrbStack on macOS) |
 | [gitleaks](https://github.com/gitleaks/gitleaks) | 8.30 | `make secrets` (CI runs it too) |
 
 ```bash
@@ -46,8 +46,7 @@ Rules that apply to every change (see `.agents/tasks/_RULES.md`):
 
 * Tests never touch the network. HTTP connectors are tested with `respx`; time with `time-machine`.
 * Never weaken or skip a test to get green. Contract tests (`backend/tests/test_contracts.py`) must pass.
-* Use obviously fake secrets in tests (`ghp_FAKE_TEST_TOKEN`): `.gitleaks.toml` only allows secrets that
-  contain an upper-case `FAKE_` segment.
+* Use obviously fake values in tests (for example, `ghp_FAKE_TEST_TOKEN`). Gitleaks uses its standard rules.
 
 ### Backend
 
