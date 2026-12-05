@@ -81,3 +81,46 @@ uv run pytest                55 passed in 7.46s
 gitleaks detect              56 commits scanned; no leaks found
 git diff --check             No whitespace errors
 ```
+
+## Fix round 1
+
+- **Apple Health sleep.** Asleep segments at most two hours apart form one
+  end-anchored session. Only the union of asleep ranges contributes minutes.
+  The review regression for a pre-midnight awake bout now runs normally.
+- **Apple Health export.** Individual malformed supported records are skipped
+  and counted in one warning with no record contents. Structural XML and ZIP
+  errors still reject the upload. The importer accepts `Cal`, `cal`, and `yd`.
+  The review regression now runs normally and checks that valid records survive.
+- **Shortcuts.** The guide sums one selected source per day or accepts the
+  combined daily total displayed by Health. An `aggregate: true` sample uses
+  its metric and interval as its identity, so a corrected total replaces the
+  previous value. The DuckDB regression verifies this across separate pushes.
+  Range errors identify the sample index. Existing raw samples can overlap
+  with aggregate totals for the same dates, so the guide starts totals on a
+  fresh period.
+- **Spotify.** Plays with missing or null track IDs advance the cursor and
+  are skipped. The mocked pull verifies that normal plays still come through.
+
+The rebase kept the frozen contracts and discovery registry identical to
+`main`. A registry smoke test discovered all nine built-in connectors.
+No dependencies or proposals were added. Large bare XML imports still parse
+in a worker thread and may briefly stall the event loop. The Shortcuts guide
+and Spotify change were verified with local tests and mocks. A live iPhone
+Shortcut and live Spotify sign-in were outside this check.
+
+Run the Apple Health and Spotify regressions from `backend/` with
+`uv run pytest tests/connectors/apple_health tests/connectors/spotify`.
+The full checks on Python 3.12.16 returned the following summary.
+
+```text
+uv sync --locked             Resolved 96 packages in 2ms; Checked 96 packages in 9ms
+uv run ruff check .          All checks passed!
+uv run ruff format --check . 51 files already formatted
+uv run mypy                  Success: no issues found in 33 source files
+uv run pytest                215 passed, 2 warnings in 11.59s
+gitleaks detect              no leaks found
+git diff --check             No whitespace errors
+```
+
+The warnings are dependency deprecations from FastAPI's OpenTelemetry import
+and Starlette's HTTPX test client.
