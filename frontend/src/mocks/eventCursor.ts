@@ -9,8 +9,22 @@ import type { EventOut } from "../api/types";
 /** `[instant in µs since the epoch, source, source_event_id]`. */
 export type EventKey = readonly [bigint, string, string];
 
+// Python datetimes and the API's UTC serialization use four-digit years 0001–9999.
+const FIRST_INSTANT = -62135596800000000n;
+const AFTER_LAST_INSTANT = 253402300800000000n;
+
+function supportedInstant(micros: bigint): bigint | null {
+  return micros >= FIRST_INSTANT && micros < AFTER_LAST_INSTANT ? micros : null;
+}
+
 const ISO_RE =
   /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6})\d*)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+function lastDayOfMonth(year: number, month: number): number {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month, 0);
+  return date.getUTCDate();
+}
 
 /**
  * Microseconds since the epoch for an ISO 8601 date-time, or null if it is not one (bad shape or an
@@ -24,8 +38,8 @@ export function parseInstant(ts: string, options: { localZone?: boolean } = {}):
   const [year, month, day, hour, minute, second = 0] = m.slice(1, 7).map((v) => Number(v ?? 0)) as number[];
   const fraction = m[7] ?? "";
   const zone = m[8];
-  if (month! < 1 || month! > 12 || hour! > 23 || minute! > 59 || second > 59) return null;
-  if (day! < 1 || day! > new Date(Date.UTC(year!, month!, 0)).getUTCDate()) return null;
+  if (year === 0 || month! < 1 || month! > 12 || hour! > 23 || minute! > 59 || second > 59) return null;
+  if (day! < 1 || day! > lastDayOfMonth(year!, month!)) return null;
   let millis: number;
   if (zone === undefined) {
     if (!options.localZone) return null;
@@ -48,7 +62,7 @@ export function parseInstant(ts: string, options: { localZone?: boolean } = {}):
     millis = utc.getTime() - offsetMinutes * 60_000;
   }
   if (Number.isNaN(millis)) return null;
-  return BigInt(millis) * 1000n + BigInt(fraction.padEnd(6, "0"));
+  return supportedInstant(BigInt(millis) * 1000n + BigInt(fraction.padEnd(6, "0")));
 }
 
 /**
@@ -60,7 +74,9 @@ export function parseEntryInstant(value: unknown): bigint | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const millis = Math.abs(value) > 2e10 ? value : value * 1000;
   if (Math.abs(millis) > 8.64e15) return null;
-  return BigInt(Math.round(millis * 1000));
+  const wholeMillis = Math.trunc(millis);
+  const sub = Math.round((millis - wholeMillis) * 1000);
+  return supportedInstant(BigInt(wholeMillis) * 1000n + BigInt(sub));
 }
 
 /** Microseconds since the epoch for an ISO timestamp with an offset; null without one or if invalid. */

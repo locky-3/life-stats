@@ -309,6 +309,25 @@ describe("mock POST /manual-entries timestamps", () => {
     expect(state.manualEvents).toHaveLength(0);
   });
 
+  it.each([
+    { ts: 253402300800000 },
+    { ts: -62135596800001 },
+    { ts: "0000-01-01T10:00:00Z" },
+    { ts: "0001-01-01T00:00:00+01:00" },
+    { end_ts: "9999-12-31T23:59:59-01:00" },
+    { end_ts: 253402300800000 },
+  ])("rejects out-of-range timestamps %j and preserves existing entries", async (fields) => {
+    const { state, post, list } = setupEntries();
+    const entry = { kind: "mood", value: 4, ts: "2026-01-01T10:00:00Z" };
+    const prior = await post(entry);
+    expect(prior.status).toBe(201);
+    expect((await post({ ...entry, ...fields })).status).toBe(422);
+    expect(state.manualEvents).toHaveLength(1);
+    const page = await list();
+    expect(page.status).toBe(200);
+    expect(page.body.items.map((row) => row.source_event_id)).toEqual([prior.body.source_event_id]);
+  });
+
   it("parses and formats instants at microsecond precision", () => {
     expect(parseInstant("2026-01-01T10:00:00")).toBeNull(); // an offset is required by default
     expect(parseInstant("2026-01-01T10:00:00", { localZone: true })).toBe(
