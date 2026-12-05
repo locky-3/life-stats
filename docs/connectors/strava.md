@@ -23,7 +23,8 @@ syncs will contain only workout and distance events.
    and sync Strava from the Connectors page.
 
 The helper listens on `127.0.0.1:8765`. Pass `--port PORT` if that port is in
-use. The first sync looks back up to 90 days. Set
+use. The first sync looks back up to 90 days. Later syncs replay a 24-hour
+window to pick up late uploads without duplicating activity IDs. Set
 `STATQUEST_STRAVA_INTERVAL_MINUTES` to change the hourly schedule. If a
 quota is reached partway through pagination, Statquest resumes saved progress
 after the quota resets. The Connectors page shows the retry time after HTTP 429.

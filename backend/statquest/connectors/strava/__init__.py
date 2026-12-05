@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -20,6 +21,7 @@ from statquest.contracts import ConnectorError, ConnectorSettings, Event, PullRe
 
 TOKEN_URL = "https://www.strava.com/api/v3/oauth/token"  # noqa: S105
 ACTIVITIES_URL = "https://www.strava.com/api/v3/athlete/activities"
+LATE_UPLOAD_WINDOW = 86_400
 
 
 class Activity(BaseModel):
@@ -37,10 +39,19 @@ _ACTIVITIES = TypeAdapter(list[Activity])
 
 
 async def request_tokens(
-    client: httpx.AsyncClient, client_id: str, client_secret: str, data: dict[str, str]
+    client: httpx.AsyncClient,
+    client_id: str,
+    client_secret: str,
+    data: dict[str, str],
+    *,
+    retry_hint: Callable[[httpx.Headers], int] | None = None,
 ) -> Tokens:
     payload, _ = await request_json(
-        client, "POST", TOKEN_URL, data={**data, "client_id": client_id, "client_secret": client_secret}
+        client,
+        "POST",
+        TOKEN_URL,
+        data={**data, "client_id": client_id, "client_secret": client_secret},
+        retry_hint=retry_hint,
     )
     return parse_tokens(payload)
 
@@ -81,7 +92,7 @@ class StravaConnector(OAuthPullConnector):
         now = int(datetime.now(UTC).timestamp())
         configured = self.settings.require("refresh_token")
         fingerprint = hashlib.sha256(configured.encode()).hexdigest()
-        if state.get("credential_fingerprint") not in {None, fingerprint}:
+        if state.get("credential_fingerprint") not in (None, fingerprint):
             state = {}
             since = None
         retry_at = state.get("retry_at")
@@ -92,18 +103,27 @@ class StravaConnector(OAuthPullConnector):
 
         saved = state.get("refresh_token")
         refresh_token = self._refresh_token or (saved if isinstance(saved, str) and saved else configured)
-        after = now - 90 * 86_400
+        floor = now - 90 * 86_400
+        after = floor
         cursor = state.get("cursor")
         if isinstance(cursor, int):
-            after = cursor
+            after = max(floor, cursor - LATE_UPLOAD_WINDOW)
         elif since is not None:
-            after = int(aware_timestamp(since, self.settings.timezone).timestamp()) - 1
-        if not isinstance(cursor, int):
-            after = max(after, now - 90 * 86_400)
+            since_seconds = int(aware_timestamp(since, self.settings.timezone).timestamp())
+            after = max(floor, since_seconds - LATE_UPLOAD_WINDOW)
         before, page = now, 1
-        pending_before, pending_page = state.get("before"), state.get("page")
-        if isinstance(pending_before, int) and isinstance(pending_page, int) and pending_page > 1:
-            before, page = pending_before, pending_page
+        pending_after, pending_before, pending_page = (
+            state.get("after"),
+            state.get("before"),
+            state.get("page"),
+        )
+        if (
+            isinstance(pending_after, int)
+            and isinstance(pending_before, int)
+            and isinstance(pending_page, int)
+            and pending_page > 1
+        ):
+            after, before, page = pending_after, pending_before, pending_page
 
         events: dict[str, Event] = {}
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
@@ -112,6 +132,7 @@ class StravaConnector(OAuthPullConnector):
                 self.settings.require("client_id"),
                 self.settings.require("client_secret"),
                 {"grant_type": "refresh_token", "refresh_token": refresh_token},
+                retry_hint=self._record_rate_limit,
             )
             if tokens.refresh_token is None:
                 raise ConnectorError("Strava did not return a refresh token")
@@ -153,7 +174,7 @@ class StravaConnector(OAuthPullConnector):
         return PullResult(
             list(events.values()),
             {
-                "cursor": after,
+                "after": after,
                 "before": before,
                 "page": page,
                 "retry_at": self._retry_at,

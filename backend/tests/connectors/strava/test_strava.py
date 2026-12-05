@@ -107,3 +107,38 @@ async def test_strava_401_is_auth_error(strava):
     with pytest.raises(ConnectorAuthError, match="authorization") as exc:
         await strava.pull(None, {})
     assert "private-provider-response" not in str(exc.value)
+
+
+@respx.mock
+@time_machine.travel("2026-01-03T00:00:00Z", tick=False)
+async def test_recent_window_replays_late_uploaded_activity(strava):
+    respx.post(TOKEN).respond(json={"access_token": "fake-access", "refresh_token": "fake-rotated"})
+    page_one = respx.get(ACTIVITIES, params={"page": 1}).respond(json=[])
+    first = await strava.pull(None, {})
+    page_one.respond(json=[activity(1)])
+    respx.get(ACTIVITIES, params={"page": 2}).respond(json=[])
+    with time_machine.travel("2026-01-03T01:00:00Z", tick=False):
+        second = await strava.pull(None, first.state)
+    assert int(page_one.calls.last.request.url.params["after"]) < 1767348000
+    assert {event.source_event_id for event in second.events} == {
+        "1:workout",
+        "1:distance",
+        "1:active_energy",
+    }
+
+
+@respx.mock
+async def test_strava_code_exchange_sends_form_credentials():
+    from statquest.connectors.strava.authorize import exchange
+
+    route = respx.post(TOKEN).respond(json={"access_token": "fake-access", "refresh_token": "fake-refresh"})
+    redirect = "http://127.0.0.1:8765/callback"
+    tokens = await exchange("123", "fake-secret", "fake-code", redirect)
+    assert tokens.refresh_token == "fake-refresh"
+    assert parse_qs(route.calls.last.request.content.decode()) == {
+        "client_id": ["123"],
+        "client_secret": ["fake-secret"],
+        "grant_type": ["authorization_code"],
+        "code": ["fake-code"],
+        "redirect_uri": [redirect],
+    }

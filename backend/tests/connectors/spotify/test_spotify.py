@@ -104,3 +104,27 @@ def test_loopback_requires_matching_state():
         None,
         True,
     )
+
+
+@respx.mock
+async def test_spotify_code_exchange_uses_basic_auth_and_redirect():
+    from statquest.connectors.spotify.authorize import exchange
+
+    route = respx.post(TOKEN).respond(json={"access_token": "fake-access", "refresh_token": "fake-refresh"})
+    redirect = "http://127.0.0.1:8765/callback"
+    result = await exchange("fake-client", "fake-secret", "fake-code", redirect)
+    assert result.refresh_token == "fake-refresh"
+    assert route.calls.last.request.headers["Authorization"].startswith("Basic ")
+    assert parse_qs(route.calls.last.request.content.decode()) == {
+        "grant_type": ["authorization_code"],
+        "code": ["fake-code"],
+        "redirect_uri": [redirect],
+    }
+
+
+@respx.mock
+async def test_refresh_error_keeps_credentials_and_provider_body_private(spotify):
+    respx.post(TOKEN).respond(400, json={"error": "invalid_grant", "error_description": "fake-refresh"})
+    with pytest.raises(ConnectorAuthError, match="reauthorize") as exc:
+        await spotify.pull(None, {})
+    assert "fake-refresh" not in str(exc.value)
