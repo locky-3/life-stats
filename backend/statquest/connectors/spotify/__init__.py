@@ -31,9 +31,13 @@ class Track(BaseModel):
     artists: list[Artist]
 
 
+class UnidentifiedTrack(BaseModel):
+    id: None = None
+
+
 class Play(BaseModel):
     played_at: str
-    track: Track
+    track: Track | UnidentifiedTrack
 
 
 class HistoryPage(BaseModel):
@@ -99,12 +103,12 @@ class SpotifyConnector(OAuthPullConnector):
                 try:
                     page = HistoryPage.model_validate(payload)
                     for play in page.items[:remaining]:
-                        event = self._event(play)
-                        assert event.end_ts is not None
-                        played_ms = int(event.end_ts.timestamp() * 1000)
-                        if played_ms > after:
+                        end = aware_timestamp(datetime.fromisoformat(play.played_at), self.settings.timezone)
+                        played_ms = int(end.timestamp() * 1000)
+                        newest = max(newest, played_ms)
+                        if played_ms > after and isinstance(play.track, Track):
+                            event = self._event(play.played_at, end, play.track)
                             events[event.source_event_id] = event
-                            newest = max(newest, played_ms)
                 except (ValueError, OverflowError):
                     raise ConnectorError("Spotify returned an invalid play history") from None
                 remaining -= len(page.items)
@@ -118,19 +122,18 @@ class SpotifyConnector(OAuthPullConnector):
                 seen.add(cursor)
         return PullResult(list(events.values()), {**state, "cursor_ms": newest})
 
-    def _event(self, play: Play) -> Event:
-        end = aware_timestamp(datetime.fromisoformat(play.played_at), self.settings.timezone)
+    def _event(self, played_at: str, end: datetime, track: Track) -> Event:
         return Event(
             source=self.id,
-            source_event_id=f"{play.played_at}:{play.track.id}",
+            source_event_id=f"{played_at}:{track.id}",
             kind="music_listen",
-            ts=end.astimezone(UTC) - timedelta(milliseconds=play.track.duration_ms),
+            ts=end.astimezone(UTC) - timedelta(milliseconds=track.duration_ms),
             end_ts=end,
-            value=play.track.duration_ms / 60_000,
+            value=track.duration_ms / 60_000,
             unit="minutes",
             attributes={
-                "track": play.track.name,
-                "artist": ", ".join(artist.name for artist in play.track.artists),
+                "track": track.name,
+                "artist": ", ".join(artist.name for artist in track.artists),
             },
         )
 

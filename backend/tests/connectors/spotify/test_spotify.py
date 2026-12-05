@@ -72,6 +72,25 @@ async def test_recent_plays_and_cursor(spotify):
 
 
 @respx.mock
+@time_machine.travel("2025-12-02T00:00:00Z", tick=False)
+async def test_local_plays_are_skipped_and_advance_cursor(spotify):
+    respx.post(TOKEN).respond(json={"access_token": "fake-access"})
+    after = 1764547200000
+    respx.get(RECENT, params={"limit": "50", "after": str(after)}).respond(
+        json={
+            "items": [
+                {"played_at": "2025-12-01T00:06:00Z", "track": {"id": None, "is_local": True}},
+                {"played_at": "2025-12-01T00:04:00Z", "track": {"is_local": True}},
+                play("2025-12-01T00:03:00Z", "b"),
+            ],
+        }
+    )
+    result = await spotify.pull(None, {"cursor_ms": after})
+    assert [event.source_event_id for event in result.events] == ["2025-12-01T00:03:00Z:b"]
+    assert result.state["cursor_ms"] == 1764547560000
+
+
+@respx.mock
 @pytest.mark.parametrize(
     ("status", "error", "match"),
     [

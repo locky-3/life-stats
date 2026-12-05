@@ -2,7 +2,8 @@
 
 Statquest polls recently played tracks every 30 minutes. Each play becomes a
 `music_listen` event in minutes. This uses the full track length, so it remains
-an estimate when you skip or replay part of a track.
+an estimate when you skip or replay part of a track. The connector skips
+local-file plays without a Spotify track ID and continues through your history.
 
 ## Set up
 
