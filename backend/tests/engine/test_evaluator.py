@@ -10,20 +10,23 @@ import pytest
 from statquest.engine.evaluator import (
     DEFAULT_TITLE,
     MAX_FUTURE_DAYS,
+    MAX_XP_PER_RULE_DAY,
     Metrics,
     compare,
     day_range,
     eval_condition,
     evaluate,
+    full_units,
     input_score,
     level_for_xp,
     render_reason,
     score_stat_day,
+    title_for,
     xp_for_rule,
     xp_to_next_level,
 )
-from statquest.engine.rules import Comparison, StatInputRule
-from tests.engine.conftest import make_rules, md
+from statquest.engine.rules import Comparison, StatInputRule, parse_rules
+from tests.engine.conftest import DEFAULT_RULES_PATH, make_rules, md
 
 D0 = date(2026, 3, 2)  # a Monday
 
@@ -62,8 +65,8 @@ def test_level_for_xp(total: int, expected: tuple[int, int, int]) -> None:
 
 
 def test_level_is_capped() -> None:
-    level, _, _ = level_for_xp(10**12, 1, 1)
-    assert level == 999
+    level, into, nxt = level_for_xp(10**12, 1, 1)
+    assert (level, into, nxt) == (1000, 10**12 - 999, 1)  # MAX_LEVEL = 1000, matching the rules' caps
 
 
 # --- primitives ----------------------------------------------------------------------
@@ -79,7 +82,7 @@ def test_level_is_capped() -> None:
         (2, ">=", 2, True),
         (0.1 + 0.2, "==", 0.3, True),  # float noise tolerated
         (0.1 + 0.2, "<=", 0.3, True),
-        (0.1 + 0.2, ">", 0.3, False),
+        (0.1 + 0.2, ">", 0.3, True),  # `<` and `>` are strict (§7.1 item 10)
         (1, "!=", 2, True),
     ],
 )
@@ -226,7 +229,7 @@ def test_window_counts_missing_zero_inputs() -> None:
     metrics[day(2)] = {"hrv": md(60), "sleep": md(480)}
     s = evaluate(rules, metrics, day(2)).days[-1].stats["VIT"]
     # day0, day1: hrv 1.0 * 0.5 + sleep 0 -> 50; day2: 100 -> mean = 66.67
-    assert s.base_value == pytest.approx(66.67)
+    assert s.base_value == pytest.approx(200 / 3)
     assert s.window_missing_zero == {"sleep": 2}
 
 
@@ -257,7 +260,7 @@ def test_buff_multipliers_and_clamp() -> None:
     ev = evaluate(rules, metrics, day(1))
     s0 = ev.days[0].stats["STR"]
     assert s0.base_value == 50.0
-    assert s0.value == 60.0  # 50 * 0.8 * 1.5
+    assert s0.value == pytest.approx(60.0)  # 50 * 0.8 * 1.5
     assert [m.buff_id for m in s0.modifiers] == ["tired", "pumped"]
     s1 = ev.days[1].stats["STR"]
     assert s1.base_value == 90.0
@@ -483,3 +486,218 @@ def test_titles_first_match_and_top_stat() -> None:
 def test_condition_on_comparison_object() -> None:
     cond = Comparison(metric="steps", op=">", value=1)
     assert eval_condition(cond, {D0: {"steps": md(2)}}, D0)
+
+
+# --- fix round 1: boundaries and precision (§7 / §7.1 items 9, 10) ---------------------------
+
+
+def test_level_boundary_exact_xp_levels_up_with_zero_into_it() -> None:
+    # base 1, growth 1: every level costs 1 XP, so 999 XP is exactly level 1000 with 0 into it
+    assert level_for_xp(999, 1, 1) == (1000, 0, 1)
+    assert level_for_xp(998, 1, 1) == (999, 0, 1)
+    # the cumulative cost of level n is reached exactly -> level n, 0 XP into it
+    assert level_for_xp(100 + 115 + 132, 100, 1.15) == (4, 0, 152)
+    assert level_for_xp(100 + 115 + 132 - 1, 100, 1.15) == (3, 131, 132)
+
+
+def test_level_cost_rounds_half_up() -> None:
+    assert xp_to_next_level(1, 2.5, 1) == 3  # round half up, not banker's rounding (2)
+    assert xp_to_next_level(1, 0.4, 1) == 1  # every level costs at least 1 XP
+
+
+@pytest.mark.parametrize(
+    ("raw", "per", "xp", "cap", "expected"),
+    [
+        (0.9999999995, 1, 1, None, 0),  # a real shortfall is not a full unit
+        (0.7 + 0.1, 0.1, 1, None, 8),  # 7.999999999999999 tenths: float noise, 8 full units
+        (1e-6 * 3, 1e-6, 2, None, 6),
+        (10, 1e-6, 1, 10, 10),  # 10,000,000 units, capped to 10
+        (1e300, 1e-6, 1_000_000, 50, 50),  # huge quotient: capped before multiplying
+        (1e308, 1e-6, 1_000_000, None, MAX_XP_PER_RULE_DAY),  # quotient overflows to inf
+        (float("nan"), 1, 1, None, 0),
+        (0, 1, 5, None, 0),
+    ],
+)
+def test_xp_for_rule_precision_and_overflow(
+    raw: float, per: float, xp: int, cap: int | None, expected: int
+) -> None:
+    assert xp_for_rule(raw, per, xp, cap) == expected
+
+
+def test_full_units_floors() -> None:
+    assert full_units(2999, 1000) == 2
+    assert full_units(3000, 1000) == 3
+    assert full_units(0.3, 0.1) == 3
+
+
+@pytest.mark.parametrize(
+    ("lhs", "op", "rhs", "expected"),
+    [
+        (359.9999999, "<", 360, True),  # strict: a real difference counts
+        (359.9999999, "<=", 360, True),
+        (360 * (1 + 1e-10), "<=", 360, True),  # within 1e-9 relative: equal
+        (360 * (1 + 1e-10), ">", 360, True),  # but `>` stays strict
+        (360 * (1 + 1e-10), "==", 360, True),
+        (360 * (1 + 1e-10), "!=", 360, False),
+        (360 * (1 - 1e-10), ">=", 360, True),
+        (360 * (1 - 1e-8), ">=", 360, False),  # outside the tolerance
+        (1e-10, "==", 0, False),  # relative, not absolute
+        (1e-10, ">", 0, True),
+        (0, "==", 0, True),
+        (-0.0, ">=", 0, True),
+    ],
+)
+def test_compare_tolerance_is_relative_and_strict_ops_stay_strict(
+    lhs: float, op: Any, rhs: float, expected: bool
+) -> None:
+    assert compare(lhs, op, rhs) is expected
+
+
+def test_stat_achievement_uses_unrounded_value() -> None:
+    # one input at 39,999 / 50,000 -> 79.998, which must NOT satisfy `stat >= 80`
+    rules = make_rules(
+        stats=[stat("STR", [{"metric": "steps", "target": 50000}])],
+        achievements=[{"id": "s80", "title": "80", "criterion": {"stat": {"id": "STR", "gte": 80}}}],
+    )
+    ev = evaluate(rules, {D0: {"steps": md(39_999)}}, D0 + timedelta(days=1))
+    assert ev.days[0].stats["STR"].value == pytest.approx(79.998)
+    assert ev.achievements["s80"].unlocked_on is None
+    assert ev.achievements["s80"].progress == pytest.approx(79.998 / 80)
+    ev = evaluate(rules, {D0: {"steps": md(40_000)}}, D0 + timedelta(days=1))
+    assert ev.achievements["s80"].unlocked_on == D0
+
+
+def test_quest_and_buff_thresholds_use_tolerance() -> None:
+    rules = make_rules(
+        quests=[{"id": "q", "title": "Q", "metric": "sleep", "op": ">=", "target": 0.3, "xp": 1}],
+        buffs=[
+            {
+                "id": "short",
+                "name": "Short",
+                "kind": "debuff",
+                "when": {"metric": "sleep", "op": "<", "value": 0.3},
+                "effects": [{"stat": "STR", "multiplier": 0.9}],
+            }
+        ],
+    )
+    ev = evaluate(rules, {D0: {"sleep": md(0.1 + 0.2)}}, D0 + timedelta(days=1))
+    assert ev.days[0].quests[0].completed  # 0.30000000000000004 >= 0.3
+    assert ev.days[0].buffs == []  # and not strictly below 0.3
+
+
+# --- fix round 1: titles (§7.1 item 6) --------------------------------------------------------
+
+
+def test_title_respects_min_level_and_falls_back_to_novice() -> None:
+    rules = make_rules(character={"name": "T", "titles": [{"min_level": 3, "title": "Veteran only"}]})
+    ev = evaluate(rules, {D0: {"steps": md(10_000)}}, D0)
+    assert ev.days[0].level == 1
+    assert ev.days[0].title == DEFAULT_TITLE
+    assert title_for(rules, 3, {"STR": 0.0}) == "Veteran only"
+    top = make_rules(
+        character={"name": "T", "titles": [{"min_level": 1, "top_stat": "STR", "title": "Brute"}]}
+    )
+    assert title_for(top, 5, {"STR": 0.0}) == DEFAULT_TITLE  # top stat must be > 0
+    assert title_for(top, 5, {"STR": 1e-9}) == "Brute"
+
+
+# --- fix round 1: incomplete current day (decision 0005, §7.1 item 12) -------------------------
+
+
+def _two_input_rules() -> Any:
+    return make_rules(
+        stats=[
+            stat(
+                "STR",
+                [
+                    {"metric": "steps", "target": 10000, "weight": 1},
+                    {"metric": "workout", "target": 30, "weight": 1},
+                ],
+                window=7,
+            )
+        ]
+    )
+
+
+def test_today_inputs_without_data_are_skipped() -> None:
+    rules = _two_input_rules()
+    full = {"steps": md(10_000), "workout": md(30)}
+    metrics: dict[date, dict[str, Any]] = {day(i): dict(full) for i in range(7)}
+    metrics[day(7)] = {"steps": md(10_000)}  # morning: steps synced, workout not yet
+    ev = evaluate(rules, metrics, day(7))
+    today = ev.days[-1].stats["STR"]
+    assert today.daily_score == pytest.approx(100.0)  # workout ignored, not counted as 0
+    assert today.value == pytest.approx(100.0)
+    assert today.delta_7d == pytest.approx(0.0)  # no morning sag
+    workout = next(i for i in today.inputs if i.metric == "workout")
+    assert workout.skipped and workout.note == "no data yet today, ignored"
+    assert any("yet today" in line for line in today.explanation)
+    assert today.window_missing_zero == {}
+
+    # the same day evaluated as a past day (clock moved on) uses `missing: zero`
+    past = evaluate(rules, metrics, day(8)).days[7].stats["STR"]
+    assert past.daily_score == pytest.approx(50.0)
+    assert past.window_missing_zero == {"workout": 1}
+
+
+def test_today_without_any_stat_data_keeps_the_previous_window() -> None:
+    rules = _two_input_rules()
+    metrics: dict[date, dict[str, Any]] = {
+        day(0): {"steps": md(10_000), "workout": md(30)},  # 100
+        day(1): {"steps": md(5_000), "workout": md(30)},  # 75
+        day(2): {"sleep": md(480)},  # today: no STR input has data yet
+    }
+    s = evaluate(rules, metrics, day(2)).days[-1].stats["STR"]
+    assert s.daily_score is None
+    assert s.window_days_with_data == 2
+    assert s.value == pytest.approx(87.5)  # mean of the previous days, today left out
+    assert s.window_missing_zero == {}
+
+
+def test_default_rules_stats_do_not_drop_in_the_morning() -> None:
+    rules = parse_rules(DEFAULT_RULES_PATH.read_text(encoding="utf-8"))
+    every_day = {
+        "steps": md(9_000),
+        "workout": md(40),
+        "sleep": md(450),
+        "resting_hr": md(55),
+        "hrv": md(60),
+        "coding_time": md(120),
+        "commit": md(3),
+        "learning": md(30),
+        "deep_work": md(120),
+        "screen_time": md(180),
+        "co2": md(700),
+    }
+    metrics: dict[date, dict[str, Any]] = {day(i): dict(every_day) for i in range(14)}
+    # morning of day 14: only last night's sleep and the resting heart rate have arrived
+    metrics[day(14)] = {"sleep": md(450), "resting_hr": md(55)}
+    ev = evaluate(rules, metrics, day(14))
+    yesterday, today = ev.days[-2].stats, ev.days[-1].stats
+    for sid in ("STR", "INT", "FOCUS", "ENV"):  # no input has data yet: today is left out
+        assert today[sid].daily_score is None, sid
+        assert today[sid].base_value == pytest.approx(yesterday[sid].base_value), sid
+    # VIT has data (sleep 450/480, resting HR on target); the pending HRV input is ignored
+    assert today["VIT"].daily_score == pytest.approx(100 * (0.5 * 450 / 480 + 0.25 * 1) / 0.75)
+
+
+# --- fix round 1: a buff driven by yesterday (orchestrator review) -----------------------------
+
+
+def test_default_momentum_buff_is_active_in_the_morning_with_sleep_deprived() -> None:
+    rules = parse_rules(DEFAULT_RULES_PATH.read_text(encoding="utf-8"))
+    momentum = next(b for b in rules.buffs if b.id == "momentum")
+    assert momentum.kind == "buff"
+    assert {e.stat: e.multiplier for e in momentum.effects} == {"STR": 1.05, "VIT": 1.05}
+    metrics: Metrics = {
+        day(0): {"workout": md(45), "steps": md(8_000)},
+        day(1): {"sleep": md(300)},  # morning: a short night, nothing else yet
+    }
+    ev = evaluate(rules, metrics, day(1))
+    active = {b.buff_id: b for b in ev.days[-1].buffs}
+    assert {"momentum", "sleep_deprived"} <= set(active)
+    assert active["momentum"].reason == "Yesterday's 45m workout keeps you going"
+    assert [m.buff_id for m in ev.days[-1].stats["STR"].modifiers] == ["momentum"]
+    # a 20-minute workout yesterday is not enough
+    metrics = {day(0): {"workout": md(20)}, day(1): {"sleep": md(300)}}
+    assert "momentum" not in {b.buff_id for b in evaluate(rules, metrics, day(1)).days[-1].buffs}

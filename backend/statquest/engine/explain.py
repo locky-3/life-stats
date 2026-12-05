@@ -23,6 +23,8 @@ def _input_line(inp: InputResult) -> str:
     if inp.field != "sum":
         label += f" ({inp.field})"
     if inp.raw_value is None:
+        if inp.skipped and inp.missing == "zero":
+            return f"No {label} data yet today → ignored until it arrives"
         if inp.skipped:
             return f"No {label} data today → this input is ignored"
         return f"No {label} data today → counts as 0"

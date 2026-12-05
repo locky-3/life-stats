@@ -7,7 +7,14 @@ Per-day evaluation order (ascending days):
   -> stats (base from window, x product of active buff multipliers, clamped 0..100)
   -> streaks -> achievements (grant XP once, on the unlock day) -> character level/title.
 
-"Today" is usually incomplete; it is evaluated like any other day.
+"Today" (the current local day) is incomplete (CONTRACTS §7.1 item 12, decision 0005): stat inputs
+without data yet are skipped instead of counting as 0, and a stat with no data today keeps the window
+over the previous days.
+
+Precision: every value keeps full float precision through the evaluation (thresholds, achievements,
+titles, deltas); rounding happens only when results are persisted/presented (see `service.py`).
+Comparisons `==`, `<=`, `>=` tolerate float noise with a relative tolerance of 1e-9; `<` and `>`
+are strict (§7.1 item 10).
 """
 
 from __future__ import annotations
@@ -36,11 +43,17 @@ from statquest.engine.rules import (
     iter_comparisons,
 )
 
-MAX_LEVEL = 999
+MAX_LEVEL = 1000
+"""Highest character/stat level (the rules accept `min_level`/`level.gte` up to 1000)."""
+MAX_XP_PER_RULE_DAY = 10**9
+"""Hard cap for one XP rule on one day, so absurd raw values can't overflow the BIGINT columns."""
 MAX_FUTURE_DAYS = 31
 """Metrics dated further than this after `today` (bad device clocks) are ignored."""
 DEFAULT_TITLE = "Novice"
-_EPS = 1e-9
+REL_TOL = 1e-9
+"""Relative tolerance of `==`, `<=`, `>=` (§7.1 item 10)."""
+_FLOOR_REL_TOL = 1e-12
+"""`floor(value / per)` absorbs only accumulated float error (a few ulps), never real shortfalls."""
 
 
 # --- inputs -----------------------------------------------------------------------
@@ -186,17 +199,30 @@ class Evaluation:
 # --- mechanics (pure helpers) ---------------------------------------------------------
 
 
+_MAX_LEVEL_COST = 10**15
+
+
 def xp_to_next_level(level: int, base_xp: float, growth: float) -> int:
-    """XP needed to go from `level` to `level + 1` = round(base_xp * growth^(level-1))."""
+    """XP needed to go from `level` to `level + 1` = round(base_xp * growth^(level-1)).
+
+    Rounds half up (2.5 -> 3, like everyday rounding, not Python's banker's rounding) and is at
+    least 1, so every level costs something.
+    """
     try:
-        need = round(base_xp * growth ** (level - 1))
+        cost = float(base_xp) * float(growth) ** (level - 1)
     except OverflowError:
-        return 10**15
-    return max(1, min(int(need), 10**15))
+        return _MAX_LEVEL_COST
+    if not math.isfinite(cost) or cost >= _MAX_LEVEL_COST:
+        return _MAX_LEVEL_COST
+    return max(1, math.floor(cost + 0.5))
 
 
 def level_for_xp(total_xp: int, base_xp: float, growth: float) -> tuple[int, int, int]:
-    """(level, xp_into_level, xp_for_next_level) for a total XP amount. Level 1 = 0 XP."""
+    """(level, xp_into_level, xp_for_next_level) for a total XP amount. Level 1 = 0 XP.
+
+    Exactly the XP needed for the next level means that level with 0 XP into it. At MAX_LEVEL
+    the extra XP keeps accumulating in `xp_into_level` (there is no level beyond it).
+    """
     level, remaining = 1, max(0, total_xp)
     while level < MAX_LEVEL:
         need = xp_to_next_level(level, base_xp, growth)
@@ -207,18 +233,27 @@ def level_for_xp(total_xp: int, base_xp: float, growth: float) -> tuple[int, int
     return MAX_LEVEL, remaining, xp_to_next_level(MAX_LEVEL, base_xp, growth)
 
 
+def approx_equal(lhs: float, rhs: float) -> bool:
+    """Equal within a relative tolerance of 1e-9 (so `1e-10 == 0` is false)."""
+    return lhs == rhs or abs(lhs - rhs) <= REL_TOL * max(abs(lhs), abs(rhs))
+
+
 def compare(lhs: float, op: Op, rhs: float) -> bool:
-    eq = abs(lhs - rhs) <= _EPS * max(1.0, abs(lhs), abs(rhs))
+    """§7.1 item 10: `==`, `<=`, `>=` tolerate float noise; `<` and `>` are strict.
+
+    `!=` is the negation of `==`, so exactly one of the two always holds.
+    """
+    if op == "<":
+        return lhs < rhs
+    if op == ">":
+        return lhs > rhs
+    eq = approx_equal(lhs, rhs)
     if op == "==":
         return eq
     if op == "!=":
         return not eq
-    if op == "<":
-        return lhs < rhs and not eq
     if op == "<=":
         return lhs < rhs or eq
-    if op == ">":
-        return lhs > rhs and not eq
     return lhs > rhs or eq
 
 
@@ -245,10 +280,29 @@ def input_score(raw: float | None, inp: StatInputRule) -> float:
     return max(0.0, min(inp.target / raw, 1.0))
 
 
+def full_units(raw: float, per: float) -> int:
+    """floor(raw / per) for raw >= 0, absorbing only float noise (0.7 + 0.1 counts as 8 tenths, but
+    0.9999999995 is not a full 1). Callers bound the result, so `raw / per` must be finite here."""
+    q = raw / per
+    n = math.floor(q)
+    if (n + 1) - q <= _FLOOR_REL_TOL * max(1.0, q):
+        n += 1
+    return n
+
+
 def xp_for_rule(raw: float, per: float, xp: int, daily_cap: int | None) -> int:
-    units = math.floor(raw / per + _EPS)
-    amount = max(0, units) * xp
-    return min(amount, daily_cap) if daily_cap is not None else amount
+    """`floor(value / per) * xp` (negative values give 0), then `daily_cap` (§7.1 item 9).
+
+    Never overflows: the result is capped (by `daily_cap` and MAX_XP_PER_RULE_DAY) before multiplying.
+    """
+    if not raw > 0 or not per > 0:  # also rejects NaN
+        return 0
+    limit = MAX_XP_PER_RULE_DAY if daily_cap is None else min(daily_cap, MAX_XP_PER_RULE_DAY)
+    max_units = -(-limit // xp)  # ceil: this many units already reach the limit
+    q = raw / per
+    if not math.isfinite(q) or q >= max_units + 1:
+        return limit
+    return min(full_units(raw, per) * xp, limit)
 
 
 def render_reason(buff: BuffRule, metrics: Metrics, day: date) -> str:
@@ -273,24 +327,37 @@ def render_reason(buff: BuffRule, metrics: Metrics, day: date) -> str:
     return out
 
 
-def score_stat_day(stat: StatRule, metrics: Metrics, day: date) -> tuple[float | None, list[InputResult]]:
-    """Today's 0..100 score (None = no input had data) and the per-input details."""
+def score_stat_day(
+    stat: StatRule, metrics: Metrics, day: date, *, incomplete: bool = False
+) -> tuple[float | None, list[InputResult]]:
+    """The day's 0..100 score (None = no input had data) and the per-input details.
+
+    `incomplete=True` (the current day, §7.1 item 12): inputs without data yet are skipped, whatever
+    their `missing` setting, so a stat doesn't sag in the morning before the data arrives.
+    """
     raws = [metric_value(metrics, day, i.metric, i.field) for i in stat.inputs]
     has_data = any(r is not None for r in raws)
-    active_weight = sum(
-        i.weight for i, r in zip(stat.inputs, raws, strict=True) if not (r is None and i.missing == "skip")
-    )
+
+    def skips(inp: StatInputRule, raw: float | None) -> bool:
+        return raw is None and (incomplete or inp.missing == "skip")
+
+    active_weight = sum(i.weight for i, r in zip(stat.inputs, raws, strict=True) if not skips(i, r))
     results: list[InputResult] = []
     total = 0.0
     for inp, raw in zip(stat.inputs, raws, strict=True):
         unit = _row_unit(metrics, day, inp.metric)
-        skipped = raw is None and inp.missing == "skip"
+        skipped = skips(inp, raw)
         score = input_score(raw, inp)
         contribution = 0.0
         if not skipped and active_weight > 0 and has_data:
             contribution = inp.weight / active_weight * score * 100
             total += contribution
-        note = ("no data, ignored" if skipped else "no data, counts as 0") if raw is None else None
+        note: str | None = None
+        if raw is None:
+            if skipped and inp.missing == "zero":
+                note = "no data yet today, ignored"
+            else:
+                note = "no data, ignored" if skipped else "no data, counts as 0"
         results.append(
             InputResult(
                 metric=inp.metric,
@@ -301,21 +368,21 @@ def score_stat_day(stat: StatRule, metrics: Metrics, day: date) -> tuple[float |
                 weight=inp.weight,
                 direction=inp.direction,
                 missing=inp.missing,
-                score=round(score, 4),
-                contribution=round(contribution, 2),
+                score=score,
+                contribution=contribution,
                 skipped=skipped,
                 note=note,
             )
         )
-    return (round(total, 2) if has_data else None), results
+    return (total if has_data else None), results
 
 
-def day_range(metric_days: Iterable[date], today: date) -> list[date]:
-    """First day with data .. max(today, last day with data), ignoring days far in the future."""
+def day_range(metric_days: Iterable[date], today: date, through: date | None = None) -> list[date]:
+    """First day with data .. max(today, last day with data[, through]), ignoring days far in the future."""
     limit = today + timedelta(days=MAX_FUTURE_DAYS)
     valid = [d for d in metric_days if d <= limit]
     start = min([*valid, today])
-    end = max([*valid, today])
+    end = max([*valid, today, *([through] if through else [])])
     return [start + timedelta(days=i) for i in range((end - start).days + 1)]
 
 
@@ -348,8 +415,12 @@ class _State:
     achievements: dict[str, _AchievementState] = field(default_factory=dict)
 
 
-def evaluate(rules: Rules, metrics: Metrics, today: date) -> Evaluation:
-    """Evaluate every day from the first day with data through today."""
+def evaluate(rules: Rules, metrics: Metrics, today: date, through: date | None = None) -> Evaluation:
+    """Evaluate every day from the first day with data through today (or `through`, if later).
+
+    `today` is the current local day: it is the incomplete day (§7.1 item 12) and anchors the
+    future-data limit. `through` only extends the range (used to read days after the last data).
+    """
     state = _State(
         stat_xp={s.id: 0 for s in rules.stats},
         daily_scores={s.id: {} for s in rules.stats},
@@ -361,9 +432,12 @@ def evaluate(rules: Rules, metrics: Metrics, today: date) -> Evaluation:
         achievements={a.id: _AchievementState() for a in rules.achievements},
     )
     buff_by_id = {b.id: b for b in rules.buffs}
-    days = [_evaluate_day(rules, metrics, d, state, buff_by_id) for d in day_range(metrics.keys(), today)]
+    days = [
+        _evaluate_day(rules, metrics, d, state, buff_by_id, today)
+        for d in day_range(metrics.keys(), today, through)
+    ]
     achievements = {
-        a.id: AchievementResult(a.id, st.unlocked_on, round(st.progress, 4))
+        a.id: AchievementResult(a.id, st.unlocked_on, st.progress)
         for a in rules.achievements
         for st in [state.achievements[a.id]]
     }
@@ -371,7 +445,7 @@ def evaluate(rules: Rules, metrics: Metrics, today: date) -> Evaluation:
 
 
 def _evaluate_day(
-    rules: Rules, metrics: Metrics, d: date, st: _State, buff_by_id: Mapping[str, BuffRule]
+    rules: Rules, metrics: Metrics, d: date, st: _State, buff_by_id: Mapping[str, BuffRule], today: date
 ) -> DayResult:
     ledger: list[XpEntry] = []
 
@@ -422,7 +496,7 @@ def _evaluate_day(
     # 4. stats
     stats: dict[str, StatDayResult] = {}
     for s in rules.stats:
-        stats[s.id] = _evaluate_stat(rules, s, metrics, d, st, buffs, buff_by_id)
+        stats[s.id] = _evaluate_stat(rules, s, metrics, d, st, buffs, buff_by_id, incomplete=d == today)
     for sid, res in stats.items():
         st.stat_values[sid][d] = res.value
         st.stat_max[sid] = max(st.stat_max[sid], res.value)
@@ -447,8 +521,8 @@ def _evaluate_day(
             ast = st.achievements[a.id]
             if ast.unlocked_on is not None:
                 continue
-            ast.progress = _achievement_progress(rules, a, st)
-            if ast.progress >= 1.0 - _EPS:
+            ast.progress, reached = _achievement_progress(rules, a, st)
+            if reached:
                 ast.unlocked_on = d
                 ast.progress = 1.0
                 changed = True
@@ -457,7 +531,7 @@ def _evaluate_day(
 
     # 7. character level / title
     level, into, nxt = level_for_xp(st.total_xp, rules.leveling.base_xp, rules.leveling.growth)
-    title = _title(rules, level, {sid: r.value for sid, r in stats.items()})
+    title = title_for(rules, level, {sid: r.value for sid, r in stats.items()})
     return DayResult(
         day=d,
         xp_gained=sum(e.xp for e in ledger),
@@ -482,13 +556,13 @@ def _evaluate_stat(
     st: _State,
     buffs: list[BuffResult],
     buff_by_id: Mapping[str, BuffRule],
+    *,
+    incomplete: bool = False,
 ) -> StatDayResult:
-    score, inputs = score_stat_day(s, metrics, d)
+    score, inputs = score_stat_day(s, metrics, d, incomplete=incomplete)
     st.daily_scores[s.id][d] = score
     if score is not None:
-        st.missing_inputs[s.id][d] = tuple(
-            i.metric for i in inputs if i.raw_value is None and i.missing == "zero"
-        )
+        st.missing_inputs[s.id][d] = tuple(i.metric for i in inputs if i.raw_value is None and not i.skipped)
     window = [d - timedelta(days=k) for k in range(s.window_days)]
     scored = [st.daily_scores[s.id].get(x) for x in window]
     with_data = [v for v in scored if v is not None]
@@ -507,26 +581,25 @@ def _evaluate_stat(
                 modifiers.append(ModifierResult(b.buff_id, rule.name, rule.kind, mult, b.reason))
                 product *= mult
     raw_value = base * product
-    value = min(100.0, max(0.0, raw_value))
-    value = round(value, 2)
+    value = min(100.0, max(0.0, raw_value))  # full precision; rounded only for presentation
     prev = st.stat_values[s.id].get(d - timedelta(days=7), 0.0)
     level, into, nxt = level_for_xp(st.stat_xp[s.id], rules.leveling.stat_base_xp, rules.leveling.stat_growth)
     result = StatDayResult(
         stat_id=s.id,
         value=value,
-        base_value=round(min(100.0, max(0.0, base)), 2),
+        base_value=min(100.0, max(0.0, base)),
         daily_score=score,
         inputs=inputs,
         modifiers=modifiers,
         window_days=s.window_days,
         window_days_with_data=len(with_data),
         window_missing_zero=missing_zero,
-        clamped=raw_value > 100.0 + _EPS,
+        clamped=raw_value > 100.0 and not approx_equal(raw_value, 100.0),
         level=level,
         xp=st.stat_xp[s.id],
         xp_into_level=into,
         xp_for_next_level=nxt,
-        delta_7d=round(value - prev, 2),
+        delta_7d=value - prev,
     )
     result.explanation = explain_stat(s, result)
     return result
@@ -548,7 +621,8 @@ def _accumulate_achievement_inputs(
             st.days_held[a.id] = st.days_held.get(a.id, 0) + 1
 
 
-def _achievement_progress(rules: Rules, a: AchievementRule, st: _State) -> float:
+def _achievement_progress(rules: Rules, a: AchievementRule, st: _State) -> tuple[float, bool]:
+    """(progress 0..1, criterion reached). Reached = `current >= goal` with the §7.1 tolerance."""
     c = a.criterion
     if c.total is not None:
         current, goal = st.totals.get((c.total.metric, c.total.field), 0.0), c.total.gte
@@ -562,17 +636,20 @@ def _achievement_progress(rules: Rules, a: AchievementRule, st: _State) -> float
     else:
         assert c.days is not None
         current, goal = float(st.days_held.get(a.id, 0)), float(c.days.gte)
-    return max(0.0, min(current / goal, 1.0))
+    reached = compare(current, ">=", goal)
+    return (1.0 if reached else max(0.0, min(current / goal, 1.0))), reached
 
 
-def _title(rules: Rules, level: int, stat_values: Mapping[str, float]) -> str:
+def title_for(rules: Rules, level: int, stat_values: Mapping[str, float]) -> str:
+    """§7.1 item 6: first match from the top; `top_stat` matches when that stat equals the day's
+    highest value (ties match) and that value is > 0; no match -> "Novice"."""
     top = max(stat_values.values(), default=0.0)
     for t in rules.character.titles:
         if level < t.min_level:
             continue
         if t.top_stat is not None:
             v = stat_values.get(t.top_stat, 0.0)
-            if top <= 0 or v < top - _EPS:
+            if not top > 0 or not (v >= top or approx_equal(v, top)):
                 continue
         return t.title
     return DEFAULT_TITLE
