@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { renderRoute } from "../../test/utils";
-import { server } from "../../test/server";
+import { server, TEST_TODAY } from "../../test/server";
 
 describe("History (/history)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("renders the stats chart, the effects timeline and the XP chart for 30 days by default", async () => {
     renderRoute("/history");
     const chart = await screen.findByTestId("history-chart");
@@ -76,6 +80,49 @@ describe("History (/history)", () => {
     );
     expect(screen.getByRole("radio", { name: "1 year" })).toBeChecked();
     server.events.removeAllListeners();
+  });
+
+  it("anchors every range on the server's as_of day, not the browser's local date", async () => {
+    // The browser clock is a day ahead of the API's `as_of` (TEST_TODAY): the page must not fetch
+    // a range ending on the local date first and then refetch once the character arrives.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 6, 12, 0, 0) });
+    const seen: Array<{ path: string; end: string | null }> = [];
+    server.events.on("request:start", ({ request }) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/history") || url.pathname.endsWith("/metrics/daily")) {
+        seen.push({ path: url.pathname, end: url.searchParams.get("end") });
+      }
+    });
+    try {
+      renderRoute("/history");
+      expect(await screen.findByText("Average")).toBeInTheDocument();
+      await screen.findByTestId("history-chart");
+      expect(seen.map((s) => s.path.split("/api/v1")[1]).sort()).toEqual(["/history", "/metrics/daily"]);
+      expect(seen.every((s) => s.end === TEST_TODAY)).toBe(true);
+    } finally {
+      server.events.removeAllListeners();
+    }
+  });
+
+  it("falls back to the browser's local date when the character request fails", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 6, 12, 0, 0) });
+    server.use(
+      http.get("*/api/v1/character", () =>
+        HttpResponse.json({ detail: "boom", errors: [] }, { status: 400 }),
+      ),
+    );
+    const ends: Array<string | null> = [];
+    server.events.on("request:start", ({ request }) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/history")) ends.push(url.searchParams.get("end"));
+    });
+    try {
+      renderRoute("/history");
+      await waitFor(() => expect(ends).toContain("2026-12-06"));
+      expect(await screen.findByTestId("xp-chart")).toBeInTheDocument();
+    } finally {
+      server.events.removeAllListeners();
+    }
   });
 
   it("moves the range selection with the arrow keys (native radio group)", async () => {

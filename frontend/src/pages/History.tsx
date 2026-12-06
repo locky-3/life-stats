@@ -220,11 +220,11 @@ function XpChart({ days }: { days: HistoryDay[] }) {
   );
 }
 
-function MetricsExplorer({ start, end }: { start: string; end: string }) {
+function MetricsExplorer({ start, end }: { start?: string; end?: string }) {
   const kinds = useMetricKinds();
   const [kind, setKind] = useState("steps");
   const [field, setField] = useState<Field>("sum");
-  const metrics = useDailyMetrics([kind], start, end);
+  const metrics = useDailyMetrics([kind], start, end, end !== undefined);
   const reduced = useReducedMotion();
   const unit = kinds.data?.find((k) => k.id === kind)?.unit ?? metrics.data?.[0]?.unit ?? "";
   const rows: DailyMetric[] = metrics.data ?? [];
@@ -332,9 +332,13 @@ function MetricsExplorer({ start, end }: { start: string; end: string }) {
 export default function HistoryPage() {
   const [range, setRange] = useState<Range>(30);
   const character = useCharacter();
-  const end = character.data?.as_of ?? localToday();
-  const start = addDays(end, -(range - 1));
-  const history = useHistory(start, end);
+  // The range is anchored on the server's `as_of` day, which can differ from the browser's local
+  // date. Wait for it rather than fetching a range ending on the local date and then refetching
+  // (a wasted request, and a flash of loading state). Only fall back to the local date if the
+  // character request failed, so history still renders.
+  const end = character.data?.as_of ?? (character.isError ? localToday() : undefined);
+  const start = end ? addDays(end, -(range - 1)) : undefined;
+  const history = useHistory(start, end, end !== undefined);
   const names = useMemo(
     () => new Map((character.data?.active_buffs ?? []).map((b) => [b.id, b.name])),
     [character.data],
@@ -348,7 +352,9 @@ export default function HistoryPage() {
         <div>
           <h1 className="text-3xl font-bold">Chronicle</h1>
           <p className="text-sm text-ink-soft">
-            {formatDay(start, { year: true })} – {formatDay(end, { year: true })}
+            {start && end
+              ? `${formatDay(start, { year: true })} – ${formatDay(end, { year: true })}`
+              : "\u00a0"}
           </p>
         </div>
         <RangePicker value={range} onChange={setRange} />

@@ -139,8 +139,12 @@ export const useCharacter = (day?: ISODate) =>
   useApiQuery({ queryKey: queryKeys.character(day), queryFn: () => api.character(day) });
 export const useBreakdown = (statId: string, day?: ISODate) =>
   useApiQuery({ queryKey: queryKeys.breakdown(statId, day), queryFn: () => api.statBreakdown(statId, day) });
-export const useHistory = (start?: ISODate, end?: ISODate) =>
-  useApiQuery({ queryKey: queryKeys.history(start, end), queryFn: () => api.history(start, end) });
+export const useHistory = (start?: ISODate, end?: ISODate, enabled = true) =>
+  useApiQuery({
+    queryKey: queryKeys.history(start, end),
+    queryFn: () => api.history(start, end),
+    enabled,
+  });
 export const useDailyMetrics = (kinds: string[], start?: ISODate, end?: ISODate, enabled = true) =>
   useApiQuery({
     queryKey: queryKeys.dailyMetrics(kinds, start, end),
