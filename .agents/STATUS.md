@@ -12,7 +12,8 @@ _Last updated: 2026-12-06 paused for the night._
 | ws-devops-docs | Claude Opus; Codex takeover | integration | 3 · integrated | Three review rounds complete. Codex and orchestrator approved. |
 | macos-backend | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Desktop reads (CONTRACTS §11, decision 0013). Claude r2 APPROVE + orchestrator. |
 | macos-app | Claude Opus 5.5 / Codex gpt-6.2-sol review | main | 3 · merged | Native SwiftUI client. Codex r3 REQUEST_CHANGES (sync deadline) → merged by decision 0014. |
-| health-docs | Claude Opus 5.5 / Codex review | feat/health-docs @ fdeb307 | 2 · paused before re-review r2 | Fix r1 done (all 3 procedures replayed, totals match). Next: Codex re-review r2, then merge. |
+| health-docs | Claude Opus 5.5 / Codex review | feat/health-docs @ 51c7f06 | 2 · fix r2 | Codex r2 REQUEST_CHANGES (stale-backup check, workout start lookback, server-timezone sleep start). Claude fixing; Codex r3 is the last round. |
+| health-nits | Claude Sonnet 5.5 / Codex review | main | 3 · merged | kinds= 422 names bad kinds; import-only unsupported kinds → 422 (decision 0016); Store.swift comment. Codex r2 APPROVE. |
 | health-import-kinds | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | `kinds=` on Apple Health import (0015 amendment); recovery keeps other kinds intact. Claude r1 APPROVE. |
 | health-range | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Apple Health DELETE by local-day range + import since/until (decision 0015). Claude r1 APPROVE. Guide update queued (health-docs). |
 | macos-app-followup | Claude Opus 5.5 + Claude Sonnet 5.5 / Codex review | main | 3 · merged | Total-time transport deadline, button released before reload, strict noon sleep filter. Codex r1 REQUEST_CHANGES → r2 APPROVE. 69 Swift checks. |
@@ -29,6 +30,8 @@ The same clone booted a default demo on localhost and produced a character with 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- **health-nits merged** (2026-12-06): 592 backend tests, 69 Swift checks, app build + codesign, gitleaks. CONTRACTS.md §3 kinds text updated; decision 0016. Follow-up (unscheduled): share workout/sleep kind constants between validator and importer.
+- **Resumed** (2026-12-06). health-docs re-review r2 relaunched → REQUEST_CHANGES; fix r2 running.
 - **Paused** (2026-12-06, user request). Codex re-review r2 of health-docs cancelled before finishing; relaunch it on resume. Also pending: fix stale comment macos/Sources/StatquestKit/Store.swift:175 ("Nothing was started"); nits from health-import-kinds review (422 should name the bad kind; `kinds=mood` on import accepts 0 instead of erroring).
 - **health-import-kinds merged** (2026-12-06): 588 backend tests, gitleaks. User docs (docs/macos + docs/connectors/apple_health.md) still pending in health-docs.
 - **health-range merged** (2026-12-06, user-approved feature): 582 backend tests, gitleaks. Follow-ups: guide rewrite + install wording (Claude, health-docs); `kinds=` on import so the recovery re-import does not truncate cutover-hour distance/energy (Codex, health-import-kinds).
@@ -73,6 +76,7 @@ _none_
 - [0013](decisions/0013-desktop-reads.md): desktop reads for the macOS client
 - [0014](decisions/0014-macos-app-merge-after-round-3.md): merge macos-app after round 3 with follow-up
 - [0015](decisions/0015-apple-health-range-delete.md): Apple Health range delete and import window
+- [0016](decisions/0016-apple-health-kinds-errors.md): Apple Health kinds= errors; mixed import lists stay accepted
 - [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
 - [0012](decisions/0012-demo-data-cleanup.md): demo cleanup when demo turns off
 - [0011](decisions/0011-engine-numeric-range.md): engine numeric range
