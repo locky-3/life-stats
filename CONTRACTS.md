@@ -110,10 +110,12 @@ API, or included in exception messages.
   end is absent. Workouts and all other current Apple Health kinds use their start day.
   `origin=shortcuts` matches single-sample and aggregate Shortcuts identities, including existing
   rows. `origin=export` selects export rows. The default `origin=all` selects both.
-- An upload upserts rows from the requested window. For overlap recovery, delete the affected
-  export rows, then upload with the same `kinds` and `until` set to the Shortcuts cutover.
-  For selected kinds, a partial hourly total replaces any existing total for that hour and an
-  altered sleep session can have a different identity.
+- An upload upserts rows from the requested window. An emitted hourly bucket replaces the
+  stored bucket for that record type and hour (a bound can make it a partial total); hours with
+  no emitted bucket keep their stored total. An altered sleep session can have a different
+  identity. There is no guided delete-and-reimport overlap repair (decision 0017): a range
+  delete removes every matching row, including export-only data and rows that arrived after an
+  earlier identical call.
 
 ## 3. Data
 

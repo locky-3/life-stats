@@ -30,3 +30,10 @@ deleted. More doc rounds would keep finding edges.
 4. A safe repair needs backend support, for example a dry-run that returns per-kind and per-day
    counts, or deduplication by origin and identity. That is a future workstream that needs the
    user's go-ahead, so it is not started.
+
+## Amendment (2026-12-06, after health-docs-safe Codex r2)
+
+Scope point 3 also covers factual corrections to the existing cutover and Settings text in
+`docs/macos/apple-health-shortcuts.md` (recipe coverage windows, seam conditions, latest
+measurement time). These were reviewer-found inaccuracies, not new procedures. The
+delete-and-reimport sentence in CONTRACTS.md §2 was replaced with the same no-guided-repair wording.
