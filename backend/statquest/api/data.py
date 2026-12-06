@@ -15,6 +15,7 @@ from starlette.requests import ClientDisconnect
 from statquest.api import schemas
 from statquest.api.runtime import CurrentRuntime
 from statquest.api.upload import MIB, payload_headers, read_upload
+from statquest.connectors.apple_health import KindsError, parse_kinds
 from statquest.connectors.github.profile import AVATAR_MEDIA_TYPES, MAX_AVATAR_ID, get_avatar, get_profile
 from statquest.contracts import (
     METRIC_KINDS,
@@ -216,13 +217,11 @@ async def require_webhook_token(request: Request, runtime: CurrentRuntime) -> No
         raise HTTPException(401, "Invalid bearer token", headers={"WWW-Authenticate": "Bearer"})
 
 
-def parse_apple_health_kinds(kinds: str | None) -> list[str] | None:
-    if kinds is None:
-        return None
-    selected = [kind.strip() for kind in kinds.split(",")]
-    if not all(kind in METRIC_KINDS for kind in selected):
-        raise HTTPException(422, "Unknown metric kind")
-    return selected
+def parse_apple_health_kinds(kinds: str | None, *, export_import: bool = False) -> list[str] | None:
+    try:
+        return parse_kinds(kinds, export_import=export_import)
+    except KindsError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @router.delete(
@@ -334,7 +333,7 @@ async def import_file(
     lower, upper = parse_import_bound(since, "since"), parse_import_bound(until, "until")
     if lower is not None and upper is not None and lower >= upper:
         raise HTTPException(422, "since must be earlier than until")
-    selected = parse_apple_health_kinds(kinds)
+    selected = parse_apple_health_kinds(kinds, export_import=True)
     import_kinds = frozenset(selected) if selected is not None else None
     connector = require_connector(registration(runtime, connector_id), ConnectorMode.PUSH)
     async with read_upload(

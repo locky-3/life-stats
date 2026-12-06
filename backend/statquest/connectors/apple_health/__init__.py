@@ -53,6 +53,8 @@ QUANTITY_TYPES = {
     "HKQuantityTypeIdentifierHeartRateVariabilitySDNN": "hrv",
 }
 AGGREGATE_KINDS = frozenset({"steps", "distance", "active_energy"})
+# Kinds an export can produce: mapped quantity types, workouts and sleep sessions.
+EXPORT_KINDS = frozenset({*QUANTITY_TYPES.values(), "workout", "sleep"})
 UNIT_FACTORS = {
     "steps": {"count": 1.0},
     "distance": {"m": 1.0, "km": 1000.0, "mi": 1609.344, "ft": 0.3048, "cm": 0.01, "yd": 0.9144},
@@ -67,6 +69,35 @@ SHORTCUT_VALUE_RANGES = {
     "mood": (1.0, 5.0),
     "humidity": (0.0, 100.0),
 }
+
+
+class KindsError(ValueError):
+    """Raised for an invalid Apple Health `kinds` selection; the message is client-safe."""
+
+
+def _quoted(kinds: list[str]) -> str:
+    return ", ".join(f"'{kind}'" for kind in kinds)
+
+
+def parse_kinds(kinds: str | None, *, export_import: bool = False) -> list[str] | None:
+    """Parse a comma-separated `kinds` filter for range deletion or an export import.
+
+    Deletion accepts every built-in kind, because Shortcuts can store any of them. An export import
+    also requires at least one kind the export can produce, otherwise it could only ever accept 0.
+    Mixed lists stay valid so one list can drive both the delete and the repair import.
+    """
+    if kinds is None:
+        return None
+    selected = [kind.strip() for kind in kinds.split(",")]
+    unknown = [kind for kind in selected if kind not in METRIC_KINDS]
+    if unknown:
+        plural = "s" if len(unknown) > 1 else ""
+        raise KindsError(f"unknown kind{plural} {_quoted(unknown)}; allowed: {', '.join(METRIC_KINDS)}")
+    if export_import and not EXPORT_KINDS.intersection(selected):
+        unsupported = _quoted(list(dict.fromkeys(selected)))
+        supported = ", ".join(kind for kind in METRIC_KINDS if kind in EXPORT_KINDS)
+        raise KindsError(f"export import does not support kind(s) {unsupported}; supported: {supported}")
+    return selected
 
 
 def _identity(*parts: object) -> str:

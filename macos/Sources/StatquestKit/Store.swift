@@ -172,7 +172,8 @@ public final class Store {
         do {
             runId = try await client.startSync(source)
         } catch {
-            // Nothing was started, so there is nothing to reload.
+            // Without a run ID (no 202, or a 202 whose body could not be decoded; the server may
+            // still have queued a run), this task skips polling and reloading.
             guard generation == started, !Task.isCancelled else { return }
             syncNotes[source] = .failed(Failure(error).message)
             return
