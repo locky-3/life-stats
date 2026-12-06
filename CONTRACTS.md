@@ -191,7 +191,13 @@ as `%2B`. See §2 for which sample timestamps are compared.
 
 For Apple Health imports and range deletion, omit `kinds` to select every kind or pass
 a comma-separated list of built-in metric kinds from §3.1. Whitespace around each name is
-trimmed. Unknown kinds and empty entries return 422.
+trimmed. Unknown kinds and empty entries return 422, and the detail names each rejected
+entry and lists the allowed kinds. Range deletion accepts every built-in kind, because
+Shortcuts uploads can store any of them. An export import whose `kinds` contains no kind the
+export importer produces (`steps`, `distance`, `active_energy`, `resting_hr`, `hrv`,
+`workout`, `sleep`), such as `kinds=mood`, returns 422 naming the unsupported kinds. A mixed
+list with at least one supported kind is accepted and the other kinds are ignored
+(decision 0016).
 
 A successful deletion updates the Apple Health event total and requests a debounced recompute
 when rows are removed.
