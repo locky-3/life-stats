@@ -199,17 +199,43 @@ The cutover keeps the two strictly apart:
 2. When the export has **finished** (the share sheet appears), note the time and round it **up**
    to the next full minute. That is your `Cutover`, e.g. `2026-12-08T15:43:00+01:00`.
 3. Import the ZIP once (`/api/v1/connectors/apple_health/import` or the web UI).
-4. Put the same `Cutover` into all three shortcuts, then turn the automations on (any day, also
-   later; the filters, not the start date of the automations, decide what is sent).
+4. Put the same `Cutover` into all three shortcuts, then turn the automations on **promptly**.
+   The filters, not the start date of the automations, decide what is sent, but each recipe
+   reads only a limited window (see [What the recipes cover](#what-the-recipes-cover)), so
+   turning them on late can leave a gap.
 
 Health saves a sample when it **ends**, so the export cannot contain anything that ends after
-`Cutover`, and the shortcuts send only samples that end after it. Per metric:
+`Cutover`. The shortcuts filter steps by their **start**, and sleep and workouts by their
+**end**; each only after `Cutover`. Per metric:
 
 | Metric | From the export | From Shortcuts | At the seam |
 |---|---|---|---|
 | Steps | samples recorded before the export | samples that **start** after `Cutover`; on the cutover day the window is `Cutover`–midnight | a step sample that was still open at the cutover minute is in neither (a few steps) |
-| Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window starts at `Cutover` | a night in progress is split between the export and the first window, never doubled |
-| Workouts | workouts saved before the export | workouts that **end** after `Cutover` | a workout running during the export comes only from Shortcuts |
+| Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window's lower bound is the later of 12:00 yesterday and `Cutover`, so a late first run does not pick up the sleep in between | a night in progress is split between the export and the first window, never doubled, when that window reaches back to `Cutover`; after a late first run, the segments ending between `Cutover` and the window's start are in neither source |
+| Workouts | workouts saved before the export | workouts that **end** after `Cutover` and whose start is still within the 2-day lookback when the automation runs | a workout running during the export reaches Shortcuts only if it ends strictly after the rounded `Cutover` and meets that lookback; one that ends after the export but at or before the rounded `Cutover` can be in neither source |
+
+### What the recipes cover
+
+The tables above describe which samples a recipe accepts. What an automation actually reads on a
+given run is narrower:
+
+- **Steps** read two windows, yesterday and today, and filter by the sample's **start**. Steps
+  from earlier days are never sent. If the first run is two or more days after the cutover day,
+  the part of the cutover day after `Cutover` is missed, and so is every day in between except
+  yesterday and today. Example: with a cutover on March 29 and a first steps run on March 31,
+  the recipe reads March 30 and 31. March 30 is sent, but the post-cutover part of March 29
+  (`Cutover` to midnight) is not.
+- **Sleep** reads one noon-to-noon window, the one that ends at 12:00 on the day the automation
+  runs. Nights before that window are not sent.
+- **Workouts** are filtered by **start** within the last 2 days (and by end after `Cutover`). A
+  workout older than that is not sent. A workout that was still running during the export reaches
+  Shortcuts only if it also meets that 2-day lookback when the automation runs.
+
+So turn the automations on soon after the export, and import the ZIP before they start. Activity
+in the export stays in your totals. Activity after `Cutover` that falls outside these windows is
+never sent by Shortcuts, so it is missing. This also applies to
+activity that was missing from the original export (for example, steps that had not yet synced
+from the Watch): once its recipe window has passed, Shortcuts does not send it either.
 
 Anything that reaches the iPhone late (a Watch sync after the export, a workout entered by hand
 for an earlier date) and ends before `Cutover` is in neither source. Nothing is counted twice.
@@ -220,26 +246,30 @@ Do not import a newer full export afterwards: it contains the Shortcuts period a
 
 ### If a day was counted twice anyway
 
-**The API cannot remove Apple Health events today.** Only `manual` entries can be deleted, an
-import cannot be limited to a date range, and imported rows cannot be edited. Do **not** delete
-the database to start over: it also holds your manual entries and every other connector's history
-and sync state, and re-importing the export does not bring those back.
+A range delete exists: `DELETE /api/v1/connectors/apple_health/events` removes stored Apple Health
+rows by local day, kinds and origin, see the
+[API reference](../connectors/apple_health.md#delete-a-date-range). It is a blunt tool.
 
-What you can do without losing other data:
+**It removes every Apple Health row of the selected kinds, days and origin: export rows and
+Shortcuts rows alike.** Export-only data (for example a workout Shortcuts never sent) may not be
+recoverable afterwards without a backup or the original export. Back up the `statquest-data`
+volume first. There is **no guided double-count repair yet**: do not combine a delete with a
+re-import unless you understand exactly which rows you delete and that the data you import covers
+them. Do not delete the database to start over: it also holds your manual entries and every other
+connector's history and sync state.
 
-- **Steps and sleep sent by Shortcuts** (aggregates): send the **same window** again with
-  `"value": 0`. Because the window identity matches, the server replaces the Shortcuts total with
-  0 and the export's data for that day remains. This is reversible: sending the real value for the
-  same window restores it. Use exactly the same instants as the original (the offset may be
-  written differently; the instant must match).
-- **Workouts sent by Shortcuts** and **anything from the export** cannot be neutralized: a workout
-  with a different value is a new event, and export rows cannot be addressed. They stay counted
-  twice until the server offers a range delete; this is requested in
-  `.agents/proposals/macos-app-api.md`.
+For a Shortcuts **aggregate** (steps, sleep) there is a safer, reversible alternative: send the
+**same window** again with `"value": 0`. Because the window identity matches, the server replaces
+the Shortcuts total with 0 and the export's data for that day remains. Sending the real value for
+the same window restores it. Use exactly the same instants as the original (the offset may be
+written differently; the instant must match). Workouts sent by Shortcuts cannot be neutralized
+this way: a workout with a different value is a new event.
 
 ## Checking it works
 
 In the Mac app, **Health → Latest measurements** lists the newest steps, sleep and workout
-times; anything older than two days is highlighted. **Settings → Data sources** shows how many
-Apple Health events the server holds. If the numbers do not move, run the shortcut by hand and
-look at its response.
+times; anything older than two days is highlighted. **Settings → Data sources** shows the
+Apple Health row; once data has arrived, look there for the **latest measurement** time. Only
+when the app has no measurement time does the row show how many events the server holds, or
+that nothing has been received yet. If the time does not move, run the shortcut by hand and look
+at its response.
