@@ -582,6 +582,12 @@ def test_import_caps_basename(client, app):
     assert "/" not in filename and "\\" not in filename
 
 
+def test_import_rejects_kinds_on_other_connectors(client):
+    response = client.post(API + "/connectors/webhook/import", params={"kinds": "steps"})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Import kinds are only supported for Apple Health"
+
+
 async def test_limits_abort_before_reading_tail(app, settings):
     async def push_chunks():
         for _ in range(6):

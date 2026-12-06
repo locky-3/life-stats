@@ -144,11 +144,15 @@ def test_delete_allows_3660_inclusive_days(client):
     assert delete(client, start="2016-03-22") == 0
 
 
-def step(start, end, value):
+def quantity(record_type, unit, start, end, value):
     return (
-        f'<Record type="HKQuantityTypeIdentifierStepCount" unit="count" sourceName="Watch" '
+        f'<Record type="HKQuantityTypeIdentifier{record_type}" unit="{unit}" sourceName="Watch" '
         f'startDate="{DAY}T{start}+02:00" endDate="{DAY}T{end}+02:00" value="{value}"/>'
     )
+
+
+def step(start, end, value):
+    return quantity("StepCount", "count", start, end, value)
 
 
 def sleep(start, end):
@@ -175,11 +179,11 @@ def upload(client, *records, zip_export=False, **params):
     return client.post(f"{HEALTH}/import", params=params, files={"file": (name, body)})
 
 
-def push(client, kind, start, end, value, *, aggregate=False):
+def push(client, kind, start, end, value, *, aggregate=False, end_day=DAY):
     sample = {
         "type": kind,
         "start": f"{DAY}T{start}+02:00",
-        "end": f"{DAY}T{end}+02:00",
+        "end": f"{end_day}T{end}+02:00",
         "value": value,
         "aggregate": aggregate,
     }
@@ -225,6 +229,44 @@ def test_upload_rejects_invalid_windows(client, params):
     assert upload(client, **params).status_code == 422
 
 
+@pytest.mark.parametrize("kinds", ["steps,unrecognized", "", "steps,,sleep"])
+def test_upload_rejects_invalid_kinds(client, kinds):
+    response = client.post(f"{HEALTH}/import", params={"kinds": kinds})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Unknown metric kind"
+
+
+def test_upload_filters_kinds_without_time_bounds(client):
+    response = upload(
+        client,
+        step("08:25:00", "08:26:00", 200),
+        sleep("08:15:00", "08:45:00"),
+        workout("08:00:00", "08:20:00"),
+        quantity("DistanceWalkingRunning", "m", "08:15:00", "08:16:00", 100),
+        kinds="steps, sleep, mood",
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"accepted": 2}
+    assert source_metrics(client, DAY) == {"sleep": (30, 1), "steps": (200, 1)}
+
+
+def test_upload_combines_kinds_with_both_time_bounds(client):
+    response = upload(
+        client,
+        step("08:10:00", "08:11:00", 1),
+        step("08:15:00", "08:16:00", 2),
+        step("08:20:00", "08:21:00", 4),
+        step("08:21:00", "08:22:00", 8),
+        sleep("08:15:00", "08:16:00"),
+        kinds="steps",
+        since=f"{DAY}T06:10:00Z",
+        until=f"{DAY}T08:20:00+02:00",
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"accepted": 1}
+    assert source_metrics(client, DAY) == {"steps": (6, 1)}
+
+
 def test_delete_shortcut_sample_preserves_export(client):
     response = upload(client, workout("08:00:00", "08:20:00"))
     assert response.status_code == 200, response.text
@@ -238,29 +280,70 @@ def test_delete_shortcut_sample_preserves_export(client):
 
 
 def test_overlap_recovery_recomputes_single_count_metrics(tmp_path):
+    kinds = "steps,sleep,workout"
     records = (
         step("08:15:00", "08:16:00", 100),
         step("08:25:00", "08:26:00", 200),
+        sleep("07:45:00", "08:15:00"),
+        sleep("08:15:00", "08:45:00"),
+        workout("07:55:00", "08:15:00"),
+        workout("08:10:00", "08:35:00"),
+        quantity("DistanceWalkingRunning", "m", "08:15:00", "08:16:00", 100),
+        quantity("DistanceWalkingRunning", "m", "08:25:00", "08:26:00", 200),
+        quantity("ActiveEnergyBurned", "kcal", "08:15:00", "08:16:00", 10),
+        quantity("ActiveEnergyBurned", "kcal", "08:25:00", "08:26:00", 20),
     )
     with TestClient(health_app(tmp_path, engine=True)) as client:
         response = upload(client, *records, zip_export=True)
         assert response.status_code == 200, response.text
-        push(client, "steps", "08:15:00", "09:00:00", 200, aggregate=True)
+        push(client, "steps", "08:15:00", "00:00:00", 200, aggregate=True, end_day="2026-03-30")
+        push(client, "sleep", "08:15:00", "12:00:00", 30, aggregate=True)
+        push(client, "workout", "08:10:00", "08:35:00", 25)
 
-        def dashboard_steps():
+        def dashboard_metrics():
             recompute = client.post(f"{API}/recompute")
             assert recompute.status_code == 200, recompute.text
             assert recompute.json()["ok"], recompute.text
             response = client.get(f"{API}/metrics/daily", params=DAY_QUERY)
             assert response.status_code == 200, response.text
-            return [(row["kind"], row["sum"], row["count"]) for row in response.json()]
+            rows = response.json()
+            metrics = {row["kind"]: (row["sum"], row["count"]) for row in rows}
+            assert len(metrics) == len(rows)
+            return metrics
 
-        assert dashboard_steps() == [("steps", 500, 2)]
-        assert delete(client, origin="export") == 1
+        def untouched_rows():
+            with client.app.state.runtime.db.connect() as con:
+                return con.execute("""
+                    SELECT * FROM raw_events
+                    WHERE source = 'apple_health' AND kind IN ('distance', 'active_energy')
+                    ORDER BY source_event_id
+                """).fetchall()
+
+        untouched_metrics = {"active_energy": (30, 1), "distance": (300, 1)}
+        assert dashboard_metrics() == {
+            **untouched_metrics,
+            "sleep": (90, 2),
+            "steps": (500, 2),
+            "workout": (70, 3),
+        }
+        before = untouched_rows()
+        assert len(before) == 2
+        assert delete(client, origin="export", kinds=kinds) == 4
         state = client.get(f"{API}/connectors").json()
-        assert next(row for row in state if row["id"] == "apple_health")["events_total"] == 1
-        assert source_metrics(client, DAY) == {"steps": (200, 1)}
-        response = upload(client, *records, zip_export=True, until=f"{DAY}T08:15:00+02:00")
+        assert next(row for row in state if row["id"] == "apple_health")["events_total"] == 5
+        assert source_metrics(client, DAY) == {
+            **untouched_metrics,
+            "sleep": (30, 1),
+            "steps": (200, 1),
+            "workout": (25, 1),
+        }
+        response = upload(client, *records, zip_export=True, kinds=kinds, until=f"{DAY}T08:15:00+02:00")
         assert response.status_code == 200, response.text
-        assert response.json() == {"accepted": 1}
-        assert dashboard_steps() == [("steps", 300, 2)]
+        assert response.json() == {"accepted": 3}
+        assert untouched_rows() == before
+        assert dashboard_metrics() == {
+            **untouched_metrics,
+            "sleep": (60, 2),
+            "steps": (300, 2),
+            "workout": (45, 2),
+        }
