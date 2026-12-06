@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -329,14 +329,25 @@ function MetricsExplorer({ start, end }: { start?: string; end?: string }) {
   );
 }
 
+/** How long the page waits for the character's `as_of` before anchoring on the local date. */
+const CHARACTER_WAIT_MS = 3000;
+
 export default function HistoryPage() {
   const [range, setRange] = useState<Range>(30);
   const character = useCharacter();
   // The range is anchored on the server's `as_of` day, which can differ from the browser's local
   // date. Wait for it rather than fetching a range ending on the local date and then refetching
-  // (a wasted request, and a flash of loading state). Only fall back to the local date if the
-  // character request failed, so history still renders.
-  const end = character.data?.as_of ?? (character.isError ? localToday() : undefined);
+  // (a wasted request, and a flash of loading state). The wait is bounded: if the character
+  // request fails or stalls, fall back to the local date so history and metrics still render, and
+  // move to the server day as soon as a later response supplies it.
+  const [waitedForCharacter, setWaitedForCharacter] = useState(false);
+  const characterLoaded = character.data !== undefined;
+  useEffect(() => {
+    if (characterLoaded) return;
+    const timer = setTimeout(() => setWaitedForCharacter(true), CHARACTER_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [characterLoaded]);
+  const end = character.data?.as_of ?? (character.isError || waitedForCharacter ? localToday() : undefined);
   const start = end ? addDays(end, -(range - 1)) : undefined;
   const history = useHistory(start, end, end !== undefined);
   const names = useMemo(
