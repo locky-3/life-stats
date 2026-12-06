@@ -1,11 +1,42 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { renderRoute } from "../../test/utils";
-import { server } from "../../test/server";
+import { server, TEST_TODAY } from "../../test/server";
+import { localToday } from "../../lib/today";
+
+// A browser clock one day ahead of the API's `as_of` (TEST_TODAY), derived rather than hard-coded
+// so the tests keep guarding if TEST_TODAY moves.
+const [ty = 0, tm = 1, td = 1] = TEST_TODAY.split("-").map(Number);
+const LOCAL_NOON = new Date(ty, tm - 1, td + 1, 12, 0, 0);
+const LOCAL_DAY = localToday(LOCAL_NOON);
+
+/** Resolves once the test releases it; used to hold the character response open. */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+function trackRanges() {
+  const seen: Array<{ path: string; end: string | null }> = [];
+  server.events.on("request:start", ({ request }) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/history") || url.pathname.endsWith("/metrics/daily")) {
+      seen.push({ path: url.pathname.split("/api/v1")[1] ?? url.pathname, end: url.searchParams.get("end") });
+    }
+  });
+  return seen;
+}
 
 describe("History (/history)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("renders the stats chart, the effects timeline and the XP chart for 30 days by default", async () => {
     renderRoute("/history");
     const chart = await screen.findByTestId("history-chart");
@@ -77,6 +108,82 @@ describe("History (/history)", () => {
     expect(screen.getByRole("radio", { name: "1 year" })).toBeChecked();
     server.events.removeAllListeners();
   });
+
+  it("guards: the faked local day differs from the server's as_of day", () => {
+    expect(LOCAL_DAY).not.toBe(TEST_TODAY);
+  });
+
+  it("anchors every range on the server's as_of day, not the browser's local date", async () => {
+    // The page must not fetch a range ending on the local date first and then refetch once the
+    // character arrives: one request per range endpoint, ending on the server's day.
+    vi.useFakeTimers({ toFake: ["Date"], now: LOCAL_NOON });
+    const seen = trackRanges();
+    try {
+      renderRoute("/history");
+      expect(await screen.findByText("Average")).toBeInTheDocument();
+      await screen.findByTestId("history-chart");
+      expect(seen.map((s) => s.path).sort()).toEqual(["/history", "/metrics/daily"]);
+      expect(seen.every((s) => s.end === TEST_TODAY)).toBe(true);
+    } finally {
+      server.events.removeAllListeners();
+    }
+  });
+
+  it("falls back to the browser's local date for both ranges when the character request fails", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: LOCAL_NOON });
+    const release = gate();
+    server.use(
+      http.get("*/api/v1/character", async () => {
+        await release.opened;
+        return HttpResponse.json({ detail: "boom", errors: [] }, { status: 400 });
+      }),
+    );
+    const seen = trackRanges();
+    try {
+      renderRoute("/history");
+      // While the character request is pending the page waits for the server's day.
+      await new Promise((r) => setTimeout(r, 100));
+      expect(seen).toEqual([]);
+      release.open();
+      await waitFor(() => expect(seen.map((s) => s.path).sort()).toEqual(["/history", "/metrics/daily"]));
+      expect(seen.every((s) => s.end === LOCAL_DAY)).toBe(true);
+      expect(await screen.findByTestId("xp-chart")).toBeInTheDocument();
+      expect(await screen.findByText("Average")).toBeInTheDocument();
+    } finally {
+      server.events.removeAllListeners();
+    }
+  });
+
+  it("does not wait forever on a stalled character request, then moves to the server's day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: LOCAL_NOON });
+    const release = gate();
+    server.use(
+      http.get("*/api/v1/character", async () => {
+        await release.opened;
+        // Returning nothing falls through to the default handler (the fixture's as_of).
+      }),
+    );
+    const seen = trackRanges();
+    try {
+      renderRoute("/history");
+      await new Promise((r) => setTimeout(r, 100));
+      expect(seen).toEqual([]);
+      // After the bounded wait both panels render from the local-date fallback.
+      expect(await screen.findByTestId("xp-chart", {}, { timeout: 6000 })).toBeInTheDocument();
+      expect(await screen.findByText("Average")).toBeInTheDocument();
+      expect(seen.map((s) => s.path).sort()).toEqual(["/history", "/metrics/daily"]);
+      expect(seen.every((s) => s.end === LOCAL_DAY)).toBe(true);
+      // Once the character response arrives, both ranges move to the server's day.
+      seen.length = 0;
+      release.open();
+      await waitFor(() => expect(seen.map((s) => s.path).sort()).toEqual(["/history", "/metrics/daily"]));
+      expect(seen.every((s) => s.end === TEST_TODAY)).toBe(true);
+      expect(await screen.findByTestId("xp-chart")).toBeInTheDocument();
+      expect(await screen.findByText("Average")).toBeInTheDocument();
+    } finally {
+      server.events.removeAllListeners();
+    }
+  }, 15000);
 
   it("moves the range selection with the arrow keys (native radio group)", async () => {
     renderRoute("/history");
