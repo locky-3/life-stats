@@ -94,6 +94,23 @@ API, or included in exception messages.
 | `apple_health` | PUSH | (a) `export.zip`/`export.xml` upload via `/import` (streaming parse, files of 1 GB or more must work); (b) JSON from iOS Shortcuts via `/push`. Maps steps, sleep, workouts, HR, HRV, energy, distance, screen time if present. |
 | `mqtt` | STREAM | subscribes to topics → env sensors (`co2`, `temperature`, `humidity`). Topic→kind mapping via config; payload is a plain number or a JSON object. |
 
+### Apple Health export and Shortcuts
+
+- Export uploads accept optional `since` and `until` timestamps with offsets. The lower bound is
+  exclusive and the upper bound is inclusive. Compare each sample's end for sleep segments and
+  workouts, and its start for steps and other records. Apply the filter before building hourly
+  totals or merging sleep segments. A sample at the cutover goes to the export when Shortcuts uses
+  a strict **is after** filter at that same instant. Samples are kept whole on the side selected by
+  their anchor.
+- Range deletion selects stored Apple Health rows by their daily metric day in
+  `STATQUEST_TIMEZONE`. Sleep uses the event's wake-up day, falling back to its start day if the
+  end is absent. Workouts and all other current Apple Health kinds use their start day.
+  `origin=shortcuts` matches single-sample and aggregate Shortcuts identities, including existing
+  rows. `origin=export` selects export rows. The default `origin=all` selects both.
+- An upload upserts rows from the requested window. For overlap recovery, delete the affected
+  export rows before uploading the bounded export. A partial hourly total replaces any existing
+  total for that hour and an altered sleep session can have a different identity.
+
 ## 3. Data
 
 ### 3.1 Normalized event and metric kinds
@@ -151,7 +168,8 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 | POST `/connectors/{id}/sync` | – | `SyncAccepted` (202) | 409 if not enabled or not PULL |
 | GET `/connectors/{id}/runs` | `?limit=` (≤100, default 20) | `list[SyncRun]` | |
 | POST `/connectors/{id}/push` | raw body (≤ 5 MB) | `PushAccepted` | **requires** `Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN` (constant-time compare); 503 if token unset; 401 bad token; 400 `PayloadError` |
-| POST `/connectors/{id}/import` | multipart `file` (≤ `STATQUEST_MAX_UPLOAD_MB`, default 2048) | `PushAccepted` | streamed to a temp file → `PushPayload(file_path=…)`; temp file deleted afterwards |
+| POST `/connectors/{id}/import` | multipart `file` (≤ `STATQUEST_MAX_UPLOAD_MB`, default 2048); `?since=&until=` for Apple Health | `PushAccepted` | streamed to a temp file → `PushPayload(file_path=…)`; temp file deleted afterwards; 422 for invalid or unsupported time bounds |
+| DELETE `/connectors/apple_health/events` | `?start=YYYY-MM-DD&end=YYYY-MM-DD[&kinds=a,b][&origin=export\|shortcuts\|all]` | `{"deleted": n}` | 1–3660 inclusive local days; 422 for reversed or oversized ranges, invalid dates, unknown metric kinds or invalid origin; uses the push bearer token (401/503) and the UI write origin guard |
 | POST `/recompute` | – | `RecomputeResult` | synchronous |
 | GET `/rules` | – | `RulesDoc` | |
 | POST `/rules/validate` | `RulesIn` | `RulesValidation` | |
@@ -159,8 +177,17 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 
 Errors use `ErrorResponse {detail, errors[]}`. Everything else, including `/`, is the SPA from
 `STATQUEST_STATIC_DIR` (with an `index.html` fallback for client-side routes) when that dir exists.
-No auth on the UI API: the app is local, and compose binds to `127.0.0.1` by default. Push endpoints
-are the exception: they are token-protected because users expose them to their phones.
+Compose binds to `127.0.0.1` by default. UI writes use the browser origin guard. Connector pushes
+require `Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN`. Apple Health range deletion requires
+the same token and stays behind the UI write origin guard. The public push proxy only forwards push POSTs.
+
+For Apple Health imports, `since` and `until` are ISO-8601 timestamps with UTC `Z` or a numeric
+offset. When both are present, `since` must be earlier than `until`. Encode `+` in a URL offset
+as `%2B`. See §2 for which sample timestamps are compared. For Apple Health range deletion, omit
+`kinds` to select every kind or pass a comma-separated list of built-in metric kinds from §3.1.
+A successful deletion updates the Apple Health event total and requests a debounced recompute
+when rows are removed.
+A repeat with no matching rows returns `{"deleted": 0}`.
 
 ### Wiring (core)
 * Ingest: validate → upsert → update `connector_state` / `sync_runs` → schedule a **debounced

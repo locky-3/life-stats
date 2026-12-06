@@ -13,12 +13,25 @@ from typing import Any, Literal
 from duckdb import DuckDBPyConnection
 
 from statquest.api.schemas import DailyMetric, EventOut, EventsPage, SyncRun
+from statquest.connectors.apple_health import is_shortcut_event
 from statquest.contracts import METRIC_KINDS, Database, Event, SimpleDatabase
 
 Trigger = Literal["schedule", "manual", "push", "stream", "startup"]
 RunStatus = Literal["ok", "error", "running"]
 EventCursor = tuple[datetime, str, str]
+AppleHealthOrigin = Literal["export", "shortcuts", "all"]
 STAGING_BATCH_SIZE = 1_000
+END_ANCHORED_KINDS = [kind.id for kind in METRIC_KINDS.values() if kind.day_anchor == "end"]
+# Match the dbt models' local day rules on just the selected source's raw events.
+SOURCE_EVENTS_BY_DAY = """
+    WITH dated AS (
+        SELECT CAST(timezone(?, CASE WHEN kind IN (SELECT unnest(?::VARCHAR[]))
+            THEN coalesce(end_ts, ts) ELSE ts END) AS DATE) AS local_day,
+            source_event_id, kind, ts, end_ts, unit, value
+        FROM raw_events
+        WHERE source = ? AND (?::VARCHAR[] IS NULL OR kind IN (SELECT unnest(?::VARCHAR[])))
+    )
+"""
 
 
 @dataclass(slots=True)
@@ -62,18 +75,10 @@ def source_daily_metrics(
     end: date,
     kinds: list[str] | None,
 ) -> list[DailyMetric]:
-    # Match the dbt models' local day and aggregation rules on just this source's raw events.
-    end_kinds = [kind.id for kind in METRIC_KINDS.values() if kind.day_anchor == "end"]
     with db.connect() as con:
         rows = con.execute(
-            """
-            WITH dated AS (
-                SELECT CAST(timezone(?, CASE WHEN kind IN (SELECT unnest(?::VARCHAR[]))
-                    THEN coalesce(end_ts, ts) ELSE ts END) AS DATE) AS local_day,
-                    kind, ts, unit, value
-                FROM raw_events
-                WHERE source = ? AND (?::VARCHAR[] IS NULL OR kind IN (SELECT unnest(?::VARCHAR[])))
-            )
+            SOURCE_EVENTS_BY_DAY  # noqa: S608 - static SQL with bound parameters
+            + """
             SELECT local_day, kind, arg_max(unit, ts), sum(value), avg(value), min(value),
                 max(value), count(*)
             FROM dated
@@ -81,7 +86,7 @@ def source_daily_metrics(
             GROUP BY local_day, kind
             ORDER BY local_day, kind
             """,
-            [timezone, end_kinds, source, kinds, kinds, start, end],
+            [timezone, END_ANCHORED_KINDS, source, kinds, kinds, start, end],
         ).fetchall()
     return [
         DailyMetric(day=day, kind=kind, unit=unit, sum=total, avg=avg, min=low, max=high, count=count)
@@ -354,6 +359,58 @@ def delete_manual_event(db: Database, source_event_id: str) -> bool:
             """
         )
     return True
+
+
+def delete_apple_health_events(
+    db: Database,
+    timezone: str,
+    start: date,
+    end: date,
+    kinds: list[str] | None,
+    origin: AppleHealthOrigin,
+) -> int:
+    params = [timezone, END_ANCHORED_KINDS, "apple_health", kinds, kinds, start, end]
+    with transaction(db) as con:
+        if origin == "all":
+            result = con.execute(
+                SOURCE_EVENTS_BY_DAY  # noqa: S608 - static SQL with bound parameters
+                + """
+                DELETE FROM raw_events WHERE source = 'apple_health' AND source_event_id IN (
+                    SELECT source_event_id FROM dated WHERE local_day BETWEEN ? AND ?
+                )
+                """,
+                params,
+            ).fetchone()
+        else:
+            rows = con.execute(
+                SOURCE_EVENTS_BY_DAY  # noqa: S608 - static SQL with bound parameters
+                + """
+                SELECT source_event_id, kind, ts, end_ts, value
+                FROM dated WHERE local_day BETWEEN ? AND ?
+                """,
+                params,
+            ).fetchall()
+            ids = [row[0] for row in rows if is_shortcut_event(*row) == (origin == "shortcuts")]
+            if not ids:
+                return 0
+            result = con.execute(
+                """
+                DELETE FROM raw_events WHERE source = 'apple_health'
+                    AND source_event_id IN (SELECT unnest(?::VARCHAR[]))
+                """,
+                [ids],
+            ).fetchone()
+        assert result is not None
+        deleted = int(result[0])
+        if deleted:
+            con.execute(
+                """
+                UPDATE connector_state
+                SET events_total = (SELECT count(*) FROM raw_events WHERE source = 'apple_health')
+                WHERE connector_id = 'apple_health'
+                """
+            )
+    return deleted
 
 
 class StatquestDatabase(SimpleDatabase):

@@ -109,6 +109,10 @@ class PushAccepted(BaseModel):
     accepted: int
 
 
+class AppleHealthEventsDeleted(BaseModel):
+    deleted: int
+
+
 # --- events / manual entry -------------------------------------------------
 
 
