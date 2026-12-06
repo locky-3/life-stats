@@ -185,23 +185,26 @@ def _parse_export(stream: IO[bytes], timezone: ZoneInfo, payload: PushPayload) -
     totals: dict[tuple[str, datetime], dict[tuple[str, str], float]] = {}
     sleep: set[tuple[datetime, datetime]] = set()
     skipped = 0
+    selected = payload.import_kinds
     for element in _top_level_records(stream):
         attr = element.attrib
         workout = element.tag == "Workout"
         record_type = attr.get("workoutActivityType", "Workout") if workout else attr.get("type", "")
         kind = "workout" if workout else QUANTITY_TYPES.get(record_type)
-        if kind is None and (record_type != SLEEP_TYPE or attr.get("value") not in ASLEEP):
+        if kind is None and record_type == SLEEP_TYPE and attr.get("value") in ASLEEP:
+            kind = "sleep"
+        if kind is None or (selected is not None and kind not in selected):
             continue
 
         try:
             start, end = _interval(attr["startDate"], attr["endDate"], timezone)
             # Filter the Health samples before combining them into hours or sleep sessions.
-            anchor = end if workout or kind is None else start
+            anchor = end if workout or kind == "sleep" else start
             if (payload.import_since is not None and anchor <= payload.import_since) or (
                 payload.import_until is not None and anchor > payload.import_until
             ):
                 continue
-            if kind is None:
+            if kind == "sleep":
                 if end > start:
                     sleep.add((start, end))
                 continue

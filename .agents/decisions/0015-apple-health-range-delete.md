@@ -29,4 +29,11 @@ Bucketing or merging the surviving samples can replace an hourly total or produc
 sleep session ID. An import performs upserts. Remove old export rows in the affected range
 before rebuilding them with different bounds.
 
+## Amendment
+
+Export imports accept the same optional `kinds=a,b` filter as range deletion. Use the same
+list for both operations and set `until` to the Shortcuts cutover. The importer skips excluded
+kinds before bucketing or merging, so full cutover-hour totals for export-only kinds such as
+`distance` and `active_energy` survive the repair.
+
 See [the Apple Health contract](../../CONTRACTS.md#apple-health-export-and-shortcuts).

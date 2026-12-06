@@ -102,14 +102,18 @@ API, or included in exception messages.
   totals or merging sleep segments. A sample at the cutover goes to the export when Shortcuts uses
   a strict **is after** filter at that same instant. Samples are kept whole on the side selected by
   their anchor.
+- Export uploads also accept optional `kinds=a,b`, using the same built-in metric kinds and
+  validation as range deletion. The kind and time filters apply together. Uploading with
+  `kinds` leaves stored rows of other kinds untouched, including hourly totals at the cutover.
 - Range deletion selects stored Apple Health rows by their daily metric day in
   `STATQUEST_TIMEZONE`. Sleep uses the event's wake-up day, falling back to its start day if the
   end is absent. Workouts and all other current Apple Health kinds use their start day.
   `origin=shortcuts` matches single-sample and aggregate Shortcuts identities, including existing
   rows. `origin=export` selects export rows. The default `origin=all` selects both.
 - An upload upserts rows from the requested window. For overlap recovery, delete the affected
-  export rows before uploading the bounded export. A partial hourly total replaces any existing
-  total for that hour and an altered sleep session can have a different identity.
+  export rows, then upload with the same `kinds` and `until` set to the Shortcuts cutover.
+  For selected kinds, a partial hourly total replaces any existing total for that hour and an
+  altered sleep session can have a different identity.
 
 ## 3. Data
 
@@ -168,7 +172,7 @@ Engine-written tables are prefixed `game_` (e.g. `game_stat_daily`, `game_xp_led
 | POST `/connectors/{id}/sync` | – | `SyncAccepted` (202) | 409 if not enabled or not PULL |
 | GET `/connectors/{id}/runs` | `?limit=` (≤100, default 20) | `list[SyncRun]` | |
 | POST `/connectors/{id}/push` | raw body (≤ 5 MB) | `PushAccepted` | **requires** `Authorization: Bearer $STATQUEST_WEBHOOK_TOKEN` (constant-time compare); 503 if token unset; 401 bad token; 400 `PayloadError` |
-| POST `/connectors/{id}/import` | multipart `file` (≤ `STATQUEST_MAX_UPLOAD_MB`, default 2048); `?since=&until=` for Apple Health | `PushAccepted` | streamed to a temp file → `PushPayload(file_path=…)`; temp file deleted afterwards; 422 for invalid or unsupported time bounds |
+| POST `/connectors/{id}/import` | multipart `file` (≤ `STATQUEST_MAX_UPLOAD_MB`, default 2048), optional `since`, `until` and `kinds=a,b` for Apple Health | `PushAccepted` | streamed to a temp file → `PushPayload(file_path=…)`, temp file deleted afterwards. 422 for invalid or unsupported filters |
 | DELETE `/connectors/apple_health/events` | `?start=YYYY-MM-DD&end=YYYY-MM-DD[&kinds=a,b][&origin=export\|shortcuts\|all]` | `{"deleted": n}` | 1–3660 inclusive local days; 422 for reversed or oversized ranges, invalid dates, unknown metric kinds or invalid origin; uses the push bearer token (401/503) and the UI write origin guard |
 | POST `/recompute` | – | `RecomputeResult` | synchronous |
 | GET `/rules` | – | `RulesDoc` | |
@@ -183,8 +187,12 @@ the same token and stays behind the UI write origin guard. The public push proxy
 
 For Apple Health imports, `since` and `until` are ISO-8601 timestamps with UTC `Z` or a numeric
 offset. When both are present, `since` must be earlier than `until`. Encode `+` in a URL offset
-as `%2B`. See §2 for which sample timestamps are compared. For Apple Health range deletion, omit
-`kinds` to select every kind or pass a comma-separated list of built-in metric kinds from §3.1.
+as `%2B`. See §2 for which sample timestamps are compared.
+
+For Apple Health imports and range deletion, omit `kinds` to select every kind or pass
+a comma-separated list of built-in metric kinds from §3.1. Whitespace around each name is
+trimmed. Unknown kinds and empty entries return 422.
+
 A successful deletion updates the Apple Health event total and requests a debounced recompute
 when rows are removed.
 A repeat with no matching rows returns `{"deleted": 0}`.
