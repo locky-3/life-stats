@@ -211,8 +211,8 @@ Health saves a sample when it **ends**, so the export cannot contain anything th
 | Metric | From the export | From Shortcuts | At the seam |
 |---|---|---|---|
 | Steps | samples recorded before the export | samples that **start** after `Cutover`; on the cutover day the window is `Cutover`–midnight | a step sample that was still open at the cutover minute is in neither (a few steps) |
-| Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window starts at `Cutover` | a night in progress is split between the export and the first window, never doubled |
-| Workouts | workouts saved before the export | workouts that **end** after `Cutover` | a workout running during the export comes only from Shortcuts |
+| Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window's lower bound is the later of 12:00 yesterday and `Cutover`, so a late first run does not pick up the sleep in between | a night in progress is split between the export and the first window, never doubled |
+| Workouts | workouts saved before the export | workouts that **end** after `Cutover` and whose start is still within the 2-day lookback when the automation runs | a workout running during the export reaches Shortcuts only if it ends strictly after the rounded `Cutover` and meets that lookback; one that ends after the export but before the rounded `Cutover` can be in neither source |
 
 ### What the recipes cover
 
@@ -220,8 +220,11 @@ The tables above describe which samples a recipe accepts. What an automation act
 given run is narrower:
 
 - **Steps** read two windows, yesterday and today, and filter by the sample's **start**. Steps
-  from earlier days are never sent, so if the automation first runs two or more days after
-  `Cutover`, the days in between stay empty.
+  from earlier days are never sent. If the first run is two or more days after the cutover day,
+  the part of the cutover day after `Cutover` is missed, and so is every day in between except
+  yesterday and today. Example: with a cutover on March 29 and a first steps run on March 31,
+  the recipe reads March 30 and 31. March 30 is sent, but the post-cutover part of March 29
+  (`Cutover` to midnight) is not.
 - **Sleep** reads one noon-to-noon window, the one that ends at 12:00 on the day the automation
   runs. Nights before that window are not sent.
 - **Workouts** are filtered by **start** within the last 2 days (and by end after `Cutover`). A
@@ -229,7 +232,9 @@ given run is narrower:
   Shortcuts only if it also meets that 2-day lookback when the automation runs.
 
 So turn the automations on soon after the export, and import the ZIP before they start. Activity
-that falls outside these windows is in neither the export nor Shortcuts.
+that falls outside these windows is in neither the export nor Shortcuts. This also applies to
+activity that was missing from the original export (for example, steps that had not yet synced
+from the Watch): once its recipe window has passed, Shortcuts does not send it either.
 
 Anything that reaches the iPhone late (a Watch sync after the export, a workout entered by hand
 for an earlier date) and ends before `Cutover` is in neither source. Nothing is counted twice.

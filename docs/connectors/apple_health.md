@@ -65,10 +65,13 @@ browser requests. Three optional query parameters limit what is imported:
 
 An import upserts: a row with the same identity replaces the stored one, and
 every other row is added. Steps, distance and energy keep their identity per
-type and hour. The hourly buckets an import emits replace the stored buckets
-for those hours, so a bounded import replaces the hour at a bound with a
-partial total. An hour in which no sample survives the filters emits no bucket,
-so its stored total stays as it was. A sleep session's identity comes from its
+type and hour. An hourly bucket an import emits replaces the stored bucket for
+that record type and hour. A bound can therefore replace the hour at the bound
+with a partial total: which samples count depends on where their anchors fall
+relative to the bound. For example, with 100 steps anchored at 08:10 and 200 at
+08:30, an `until` of 08:30 keeps both (300), while 08:29:59 keeps only the first
+(100). An hour in which no sample survives the filters emits no bucket, so its
+stored total stays as it was. A sleep session's identity comes from its
 start and end only: a session with the same boundaries replaces the stored row,
 even if the segments inside it changed, while a session whose start or end
 changed is added as a new row next to the old one.
