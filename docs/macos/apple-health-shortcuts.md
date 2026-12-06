@@ -199,17 +199,37 @@ The cutover keeps the two strictly apart:
 2. When the export has **finished** (the share sheet appears), note the time and round it **up**
    to the next full minute. That is your `Cutover`, e.g. `2026-12-08T15:43:00+01:00`.
 3. Import the ZIP once (`/api/v1/connectors/apple_health/import` or the web UI).
-4. Put the same `Cutover` into all three shortcuts, then turn the automations on (any day, also
-   later; the filters, not the start date of the automations, decide what is sent).
+4. Put the same `Cutover` into all three shortcuts, then turn the automations on **promptly**.
+   The filters, not the start date of the automations, decide what is sent, but each recipe
+   reads only a limited window (see [What the recipes cover](#what-the-recipes-cover)), so
+   turning them on late can leave a gap.
 
 Health saves a sample when it **ends**, so the export cannot contain anything that ends after
-`Cutover`, and the shortcuts send only samples that end after it. Per metric:
+`Cutover`. The shortcuts filter steps by their **start**, and sleep and workouts by their
+**end**; each only after `Cutover`. Per metric:
 
 | Metric | From the export | From Shortcuts | At the seam |
 |---|---|---|---|
 | Steps | samples recorded before the export | samples that **start** after `Cutover`; on the cutover day the window is `Cutover`–midnight | a step sample that was still open at the cutover minute is in neither (a few steps) |
 | Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window starts at `Cutover` | a night in progress is split between the export and the first window, never doubled |
 | Workouts | workouts saved before the export | workouts that **end** after `Cutover` | a workout running during the export comes only from Shortcuts |
+
+### What the recipes cover
+
+The tables above describe which samples a recipe accepts. What an automation actually reads on a
+given run is narrower:
+
+- **Steps** read two windows, yesterday and today, and filter by the sample's **start**. Steps
+  from earlier days are never sent, so if the automation first runs two or more days after
+  `Cutover`, the days in between stay empty.
+- **Sleep** reads one noon-to-noon window, the one that ends at 12:00 on the day the automation
+  runs. Nights before that window are not sent.
+- **Workouts** are filtered by **start** within the last 2 days (and by end after `Cutover`). A
+  workout older than that is not sent. A workout that was still running during the export reaches
+  Shortcuts only if it also meets that 2-day lookback when the automation runs.
+
+So turn the automations on soon after the export, and import the ZIP before they start. Activity
+that falls outside these windows is in neither the export nor Shortcuts.
 
 Anything that reaches the iPhone late (a Watch sync after the export, a workout entered by hand
 for an earlier date) and ends before `Cutover` is in neither source. Nothing is counted twice.
@@ -242,6 +262,8 @@ this way: a workout with a different value is a new event.
 ## Checking it works
 
 In the Mac app, **Health → Latest measurements** lists the newest steps, sleep and workout
-times; anything older than two days is highlighted. **Settings → Data sources** shows how many
-Apple Health events the server holds. If the numbers do not move, run the shortcut by hand and
-look at its response.
+times; anything older than two days is highlighted. **Settings → Data sources** shows the
+Apple Health row; once data has arrived, look there for the **latest measurement** time. Only
+when the app has no measurement time does the row show how many events the server holds, or
+that nothing has been received yet. If the time does not move, run the shortcut by hand and look
+at its response.

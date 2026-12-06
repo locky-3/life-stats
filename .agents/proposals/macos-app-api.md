@@ -17,9 +17,11 @@ CONTRACTS.md "Apple Health export and Shortcuts") added both requested operation
 
 - `DELETE /connectors/apple_health/events?start=&end=[&kinds=][&origin=export|shortcuts|all]`:
   inclusive local days with the daily-metric anchors (sleep on the wake-up day), protected by the
-  webhook bearer token and the origin guard, followed by the debounced recompute.
+  webhook bearer token and the origin guard. The debounced recompute is scheduled only when the
+  call deleted rows.
 - `POST /connectors/apple_health/import?since=&until=` (exclusive / inclusive, same anchors as the
-  recipes' strict *is after* `Cutover`), plus `kinds=` to limit a re-import to the deleted kinds.
+  recipes' strict *is after* `Cutover`), plus `kinds=` to filter the export rows by kind before
+  they are stored.
 
 Both are documented in `docs/connectors/apple_health.md`, with a warning that a range delete
 removes every Apple Health row of the selected kinds, days and origin, export-only data included.

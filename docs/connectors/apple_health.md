@@ -65,9 +65,13 @@ browser requests. Three optional query parameters limit what is imported:
 
 An import upserts: a row with the same identity replaces the stored one, and
 every other row is added. Steps, distance and energy keep their identity per
-type and hour, so a bounded import replaces the hour at a bound with a partial
-total. A sleep session whose segments changed gets a new identity, so the old
-session stays next to the new one.
+type and hour. The hourly buckets an import emits replace the stored buckets
+for those hours, so a bounded import replaces the hour at a bound with a
+partial total. An hour in which no sample survives the filters emits no bucket,
+so its stored total stays as it was. A sleep session's identity comes from its
+start and end only: a session with the same boundaries replaces the stored row,
+even if the segments inside it changed, while a session whose start or end
+changed is added as a new row next to the old one.
 
 ### Kind lists
 
@@ -96,9 +100,15 @@ trimmed of surrounding whitespace.
 > guided repair for double-counted days yet.
 
 `DELETE /api/v1/connectors/apple_health/events` removes stored Apple Health
-rows by local day and answers `{"deleted": n}`. Repeating the same call
-answers `{"deleted": 0}`, so a retry is safe. Manual entries and other
+rows by local day and answers `{"deleted": n}`. Manual entries and other
 connectors are never affected.
+
+**Do not retry a delete automatically.** Each call deletes whatever matches at
+that moment. A repeat answers `{"deleted": 0}` only when no rows match any
+more. Rows that arrived after an earlier call, such as a Shortcuts push or an
+upload for the same days, kinds and origin, match again and are deleted. If
+the response of a delete was lost, an automatic retry can therefore erase new
+data that the first call never touched.
 
 - `start` and `end` (required) are inclusive local dates (`YYYY-MM-DD`) in
   `STATQUEST_TIMEZONE`, spanning 1 to 3,660 days. A sleep row is dated by its
@@ -116,8 +126,9 @@ cross-site check (403), and a reverse proxy that forwards only the push path
 does not forward it, so run it on the Statquest host. A wrong or missing token
 gives 401, a server without a token 503, and a malformed date, reversed or
 oversized range, unknown kind or invalid origin 422. When rows were deleted,
-the server schedules the usual recompute and the totals update a few seconds
-later.
+the server schedules the usual game recompute. Apple Health totals read from
+the stored rows change on the next read; the game totals change only after the
+scheduled recompute has finished, which is not immediate.
 
 ## Send steps from iOS Shortcuts
 

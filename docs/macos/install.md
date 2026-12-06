@@ -57,8 +57,8 @@ Credentials go into the server's `.env`, never into the app. Restart the server 
 (GitHub, Spotify) asks the server for an import, waits until the sync history reports that run
 as finished (or failed), and then reloads, so the numbers you see include the new data.
 
-1. **Start.** The app sends `POST /connectors/{id}/sync`. The server queues the run and then
-   answers HTTP 202 with its run id. If the app does not get a usable answer (an error status, an
+1. **Start.** The app sends `POST /connectors/{id}/sync`. The server queues a run, or joins one
+   that is already running for that connector, and answers HTTP 202 with that run's id. If the app does not get a usable answer (an error status, an
    answer it cannot decode, or no complete answer within 15 s), it cannot confirm whether a sync
    started: the server may have queued the run before its answer was lost. The app shows the
    request's error, releases the button at once, and neither polls the history nor reloads. Check
@@ -79,9 +79,10 @@ as finished (or failed), and then reloads, so the numbers you see include the ne
 
 The button is therefore busy at most three minutes after the run id is decoded, and at most
 3 min 15 s after you pressed it (the start request also gives up after 15 s). Changing the server
-address cancels running syncs and discards their results; a sync is always sent to the server
-that was selected when you pressed the button, and one that has not been sent yet when you switch
-is never sent.
+address stops the app from waiting for running syncs and discards their results. It does not
+cancel a run the server has already accepted: the server keeps running it. A sync is always sent
+to the server that was selected when you pressed the button, and one that has not been sent yet
+when you switch is never sent.
 
 ## What the states mean
 
