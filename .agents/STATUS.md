@@ -13,6 +13,7 @@ _Last updated: 2026-12-06 paused for the night._
 | macos-backend | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Desktop reads (CONTRACTS §11, decision 0013). Claude r2 APPROVE + orchestrator. |
 | macos-app | Claude Opus 5.5 / Codex gpt-6.2-sol review | main | 3 · merged | Native SwiftUI client. Codex r3 REQUEST_CHANGES (sync deadline) → merged by decision 0014. |
 | health-docs | Claude Opus 5.5 / Codex review | feat/health-docs @ 73badc8 | closed · not merged | Guided repair procedures lose data in edge cases (Codex r3); held per decision 0017. Safe parts shipped as health-docs-safe. |
+| history-test-date | Claude Sonnet 5.5 / Codex review | main | 3 · merged | History page anchored ranges on browser date before /character loaded (flicker + double fetch; tests failed from 2026-12-06). Now waits ≤3 s for as_of, then local-date fallback. Codex r2 APPROVE. |
 | health-docs-safe | Claude Sonnet 5.5 / Codex review | main | 3 · merged | Install sync wording, Apple Health API reference (0016 kinds rules, DELETE warnings), Shortcuts guide coverage corrections. Codex r3 wording fixed by orchestrator (decision 0018). |
 | health-nits | Claude Sonnet 5.5 / Codex review | main | 3 · merged | kinds= 422 names bad kinds; import-only unsupported kinds → 422 (decision 0016); Store.swift comment. Codex r2 APPROVE. |
 | health-import-kinds | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | `kinds=` on Apple Health import (0015 amendment); recovery keeps other kinds intact. Claude r1 APPROVE. |
@@ -31,6 +32,7 @@ The same clone booted a default demo on localhost and produced a character with 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- **history-test-date merged** (2026-12-06): make check green (592 backend, 182 frontend, gitleaks), make e2e-ci 11/11 on Docker. Test sweep same day: Docker backup → range DELETE → restore drill on a throwaway stack passed; macOS app rendered live data from the Docker stack (debug renderer). Open nits: stalled-/character test doesn't pin the exact 3 s bound; StatBreakdown.tsx:61 duplicate fetch; npm audit (dev-only) tinypool/@vitest/mocker criticals need a vitest major upgrade.
 - **health-docs-safe merged** (2026-12-06): docs only; 592 backend tests, gitleaks (Swift gate not re-run, no Swift changes; Codex r3 ran 69 checks). CONTRACTS.md §2 recovery sentence replaced (no guided repair). health-docs closed unmerged (0017). Open: safe guided repair needs backend support (dry-run counts / origin-identity dedupe), awaiting user go-ahead.
 - **health-nits merged** (2026-12-06): 592 backend tests, 69 Swift checks, app build + codesign, gitleaks. CONTRACTS.md §3 kinds text updated; decision 0016. Follow-up (unscheduled): share workout/sleep kind constants between validator and importer.
 - **Resumed** (2026-12-06). health-docs re-review r2 relaunched → REQUEST_CHANGES; fix r2 running.
