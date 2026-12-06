@@ -140,6 +140,17 @@ def test_delete_rejects_invalid_query(client, params):
     assert client.delete(EVENTS, params={**DAY_QUERY, **params}, headers=HEADERS).status_code == 422
 
 
+def test_delete_unknown_kinds_are_named(client):
+    response = client.delete(EVENTS, params={**DAY_QUERY, "kinds": "steps, foo,bar"}, headers=HEADERS)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail.startswith("unknown kinds 'foo', 'bar'; allowed: steps, workout,")
+
+
+def test_delete_accepts_shortcuts_only_kinds(client):
+    assert delete(client, kinds="mood,temperature,humidity,co2") == 0
+
+
 def test_delete_allows_3660_inclusive_days(client):
     assert delete(client, start="2016-03-22") == 0
 
@@ -229,11 +240,31 @@ def test_upload_rejects_invalid_windows(client, params):
     assert upload(client, **params).status_code == 422
 
 
+KIND_ERROR = {
+    "steps,unrecognized": "unknown kind 'unrecognized';",
+    "": "unknown kind '';",
+    "steps,,sleep": "unknown kind '';",
+}
+
+
 @pytest.mark.parametrize("kinds", ["steps,unrecognized", "", "steps,,sleep"])
 def test_upload_rejects_invalid_kinds(client, kinds):
     response = client.post(f"{HEALTH}/import", params={"kinds": kinds})
     assert response.status_code == 422
-    assert response.json()["detail"] == "Unknown metric kind"
+    assert response.json()["detail"].startswith(KIND_ERROR[kinds])
+    assert "allowed: steps, workout, distance," in response.json()["detail"]
+
+
+@pytest.mark.parametrize("kinds", ["mood", "mood, screen_time"])
+def test_upload_rejects_kinds_the_export_cannot_produce(client, kinds):
+    response = upload(client, step("08:25:00", "08:26:00", 200), kinds=kinds)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "export import does not support" in detail
+    assert "'mood'" in detail
+    assert ("'screen_time'" in detail) == ("screen_time" in kinds)
+    assert "supported: steps, workout, distance, active_energy, sleep, resting_hr, hrv" in detail
+    assert source_metrics(client, DAY) == {}
 
 
 def test_upload_filters_kinds_without_time_bounds(client):

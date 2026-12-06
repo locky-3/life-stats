@@ -172,7 +172,7 @@ public final class Store {
         do {
             runId = try await client.startSync(source)
         } catch {
-            // Nothing was started, so there is nothing to reload.
+            // No 202 acceptance arrived, so there is no run to wait for and nothing to reload.
             guard generation == started, !Task.isCancelled else { return }
             syncNotes[source] = .failed(Failure(error).message)
             return
