@@ -26,6 +26,7 @@ The same clone booted a default demo on localhost and produced a character with 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- **Worktrees cleaned up** (2026-12-06, user-approved): 54 agent and integration worktrees removed. All were clean and every commit was already in main; branches and `.agents/` kept.
 - **macos-app-followup merged** (2026-12-06): closes decision 0014. Gate: 69/69 Swift checks, release build, signed .app, gitleaks. Open follow-up (docs nit): state that polling starts when the 202 is decoded. Proposal: Apple Health range delete/import cut-off (awaiting user).
 - **macOS client merged** (2026-12-06): macos-backend (Codex; Claude Sonnet r1 REQUEST_CHANGES → r2 APPROVE) and macos-app (Claude Opus; Codex r1/r2/r3 REQUEST_CHANGES → decision 0014). Integration gate: 563 backend tests, 57 Swift checks, release build, signed .app, gitleaks. Docker smoke of the app not run (Colima down).
 - Codex took over outstanding Opus fixes after the rate limit. A disposable candidate combines engine, frontend, DevOps and demo cleanup for full local testing while reviews proceed. No push.
