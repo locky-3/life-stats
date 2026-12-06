@@ -211,8 +211,8 @@ Health saves a sample when it **ends**, so the export cannot contain anything th
 | Metric | From the export | From Shortcuts | At the seam |
 |---|---|---|---|
 | Steps | samples recorded before the export | samples that **start** after `Cutover`; on the cutover day the window is `Cutover`–midnight | a step sample that was still open at the cutover minute is in neither (a few steps) |
-| Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window's lower bound is the later of 12:00 yesterday and `Cutover`, so a late first run does not pick up the sleep in between | a night in progress is split between the export and the first window, never doubled |
-| Workouts | workouts saved before the export | workouts that **end** after `Cutover` and whose start is still within the 2-day lookback when the automation runs | a workout running during the export reaches Shortcuts only if it ends strictly after the rounded `Cutover` and meets that lookback; one that ends after the export but before the rounded `Cutover` can be in neither source |
+| Sleep | segments that ended before the export | segments that **end** after `Cutover`; the first window's lower bound is the later of 12:00 yesterday and `Cutover`, so a late first run does not pick up the sleep in between | a night in progress is split between the export and the first window, never doubled, when that window reaches back to `Cutover`; after a late first run, the segments ending between `Cutover` and the window's start are in neither source |
+| Workouts | workouts saved before the export | workouts that **end** after `Cutover` and whose start is still within the 2-day lookback when the automation runs | a workout running during the export reaches Shortcuts only if it ends strictly after the rounded `Cutover` and meets that lookback; one that ends after the export but at or before the rounded `Cutover` can be in neither source |
 
 ### What the recipes cover
 
@@ -232,7 +232,8 @@ given run is narrower:
   Shortcuts only if it also meets that 2-day lookback when the automation runs.
 
 So turn the automations on soon after the export, and import the ZIP before they start. Activity
-that falls outside these windows is in neither the export nor Shortcuts. This also applies to
+in the export stays in your totals. Activity after `Cutover` that falls outside these windows is
+never sent by Shortcuts, so it is missing. This also applies to
 activity that was missing from the original export (for example, steps that had not yet synced
 from the Watch): once its recipe window has passed, Shortcuts does not send it either.
 
