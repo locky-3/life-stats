@@ -1,6 +1,6 @@
 # Status board
 
-_Last updated: 2026-12-06 health-import-kinds merged._
+_Last updated: 2026-12-06 paused for the night._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
@@ -12,6 +12,7 @@ _Last updated: 2026-12-06 health-import-kinds merged._
 | ws-devops-docs | Claude Opus; Codex takeover | integration | 3 · integrated | Three review rounds complete. Codex and orchestrator approved. |
 | macos-backend | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Desktop reads (CONTRACTS §11, decision 0013). Claude r2 APPROVE + orchestrator. |
 | macos-app | Claude Opus 5.5 / Codex gpt-6.2-sol review | main | 3 · merged | Native SwiftUI client. Codex r3 REQUEST_CHANGES (sync deadline) → merged by decision 0014. |
+| health-docs | Claude Opus 5.5 / Codex review | feat/health-docs @ fdeb307 | 2 · paused before re-review r2 | Fix r1 done (all 3 procedures replayed, totals match). Next: Codex re-review r2, then merge. |
 | health-import-kinds | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | `kinds=` on Apple Health import (0015 amendment); recovery keeps other kinds intact. Claude r1 APPROVE. |
 | health-range | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Apple Health DELETE by local-day range + import since/until (decision 0015). Claude r1 APPROVE. Guide update queued (health-docs). |
 | macos-app-followup | Claude Opus 5.5 + Claude Sonnet 5.5 / Codex review | main | 3 · merged | Total-time transport deadline, button released before reload, strict noon sleep filter. Codex r1 REQUEST_CHANGES → r2 APPROVE. 69 Swift checks. |
@@ -28,6 +29,7 @@ The same clone booted a default demo on localhost and produced a character with 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- **Paused** (2026-12-06, user request). Codex re-review r2 of health-docs cancelled before finishing; relaunch it on resume. Also pending: fix stale comment macos/Sources/StatquestKit/Store.swift:175 ("Nothing was started"); nits from health-import-kinds review (422 should name the bad kind; `kinds=mood` on import accepts 0 instead of erroring).
 - **health-import-kinds merged** (2026-12-06): 588 backend tests, gitleaks. User docs (docs/macos + docs/connectors/apple_health.md) still pending in health-docs.
 - **health-range merged** (2026-12-06, user-approved feature): 582 backend tests, gitleaks. Follow-ups: guide rewrite + install wording (Claude, health-docs); `kinds=` on import so the recovery re-import does not truncate cutover-hour distance/energy (Codex, health-import-kinds).
 - **Worktrees cleaned up** (2026-12-06, user-approved): 54 agent and integration worktrees removed. All were clean and every commit was already in main; branches and `.agents/` kept.
