@@ -1,6 +1,6 @@
 # Status board
 
-_Last updated: 2026-12-06 macOS follow-up merged._
+_Last updated: 2026-12-06 health-range merged._
 
 | Workstream | Provider / model | Branch | Phase | Doing now |
 |---|---|---|---|---|
@@ -12,6 +12,7 @@ _Last updated: 2026-12-06 macOS follow-up merged._
 | ws-devops-docs | Claude Opus; Codex takeover | integration | 3 · integrated | Three review rounds complete. Codex and orchestrator approved. |
 | macos-backend | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Desktop reads (CONTRACTS §11, decision 0013). Claude r2 APPROVE + orchestrator. |
 | macos-app | Claude Opus 5.5 / Codex gpt-6.2-sol review | main | 3 · merged | Native SwiftUI client. Codex r3 REQUEST_CHANGES (sync deadline) → merged by decision 0014. |
+| health-range | Codex gpt-6.2-sol / Claude Sonnet 5.5 review | main | 3 · merged | Apple Health DELETE by local-day range + import since/until (decision 0015). Claude r1 APPROVE. Guide update queued (health-docs). |
 | macos-app-followup | Claude Opus 5.5 + Claude Sonnet 5.5 / Codex review | main | 3 · merged | Total-time transport deadline, button released before reload, strict noon sleep filter. Codex r1 REQUEST_CHANGES → r2 APPROVE. 69 Swift checks. |
 
 The combined candidate (including the pending demo cleanup) passed 513 backend tests, 178 frontend tests,
@@ -26,6 +27,7 @@ The same clone booted a default demo on localhost and produced a character with 
 Agents run as T3 Code child threads (`delegate_task`, worktree isolation). See PLAN.md › Mechanics.
 
 ## Phase log
+- **health-range merged** (2026-12-06, user-approved feature): 582 backend tests, gitleaks. Follow-ups: guide rewrite + install wording (Claude, health-docs); `kinds=` on import so the recovery re-import does not truncate cutover-hour distance/energy (Codex, health-import-kinds).
 - **Worktrees cleaned up** (2026-12-06, user-approved): 54 agent and integration worktrees removed. All were clean and every commit was already in main; branches and `.agents/` kept.
 - **macos-app-followup merged** (2026-12-06): closes decision 0014. Gate: 69/69 Swift checks, release build, signed .app, gitleaks. Open follow-up (docs nit): state that polling starts when the 202 is decoded. Proposal: Apple Health range delete/import cut-off (awaiting user).
 - **macOS client merged** (2026-12-06): macos-backend (Codex; Claude Sonnet r1 REQUEST_CHANGES → r2 APPROVE) and macos-app (Claude Opus; Codex r1/r2/r3 REQUEST_CHANGES → decision 0014). Integration gate: 563 backend tests, 57 Swift checks, release build, signed .app, gitleaks. Docker smoke of the app not run (Colima down).
@@ -66,6 +68,7 @@ _none_
 - [0006](decisions/0006-history-buff-kinds.md): HistoryDay.buff_kinds
 - [0013](decisions/0013-desktop-reads.md): desktop reads for the macOS client
 - [0014](decisions/0014-macos-app-merge-after-round-3.md): merge macos-app after round 3 with follow-up
+- [0015](decisions/0015-apple-health-range-delete.md): Apple Health range delete and import window
 - [0007](decisions/0007-connectors-b-proposals.md): batch import + credential store deferred
 - [0012](decisions/0012-demo-data-cleanup.md): demo cleanup when demo turns off
 - [0011](decisions/0011-engine-numeric-range.md): engine numeric range
