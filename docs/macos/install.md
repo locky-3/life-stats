@@ -55,22 +55,33 @@ Credentials go into the server's `.env`, never into the app. Restart the server 
 
 **Settings → Data sources** shows each connector's state, last sync and last error. *Sync now*
 (GitHub, Spotify) asks the server for an import, waits until the sync history reports that run
-as finished (or failed), and then reloads, so the numbers you see include the new data. If
-the run has not finished within three minutes, or the history cannot be read, the app says the
-result is not confirmed yet, releases the button and does not reload; reload later with ⌘R. The
-three minutes are measured as elapsed time from the server's acceptance, with history requests
-counted against them (polls every 2 s, at most 90; no new poll starts after the deadline). Every
-request is limited to 15 seconds in total, measured on a monotonic clock, and a history read may
-only use the time left before the deadline: a read still running at three minutes is cut off, even
-when the server keeps sending data slowly, and a result that arrives after the deadline counts as
-not confirmed. The button is released as soon as the outcome is known, **for every outcome**
-(finished, failed or not confirmed) and before the reload starts, so it stays busy at most three
-minutes after the server accepted the sync, and at most 3 min 15 s after you pressed it (the
-request that starts the sync also gives up after 15 s). That bound covers only the button: after
-a finished or failed run the reload continues in the background and the new numbers appear when it
-completes. Changing the server address cancels running syncs
-and discards their results; a sync is always sent to the server that was selected when you
-pressed the button, and one that has not been sent yet when you switch is never sent.
+as finished (or failed), and then reloads, so the numbers you see include the new data.
+
+1. **Start.** The app sends `POST /connectors/{id}/sync`. The server queues the run and then
+   answers HTTP 202 with its run id. If the app does not get a usable answer (an error status, an
+   answer it cannot decode, or no complete answer within 15 s), it cannot confirm whether a sync
+   started: the server may have queued the run before its answer was lost. The app shows the
+   request's error, releases the button at once, and neither polls the history nor reloads. Check
+   the connector's last sync later, or reload with ⌘R.
+2. **Wait.** Once the run id is decoded, a three-minute budget starts, measured as elapsed time on
+   a monotonic clock. The app reads the sync history at once and then after pauses of 2 s, at most
+   90 reads in total; the last pause is shortened to end at the deadline, and no read starts after
+   it. Each read may take at most 15 s and never more than the time left, so a read still running
+   at three minutes is cut off, even when the server keeps sending data slowly. A read that fails
+   (an error status, an unreadable answer, a timeout) says nothing about the run: the app tries
+   again at the next poll, within the same budget.
+3. **Outcome.** If a read within the budget shows the run as finished or failed, the app shows
+   that result, releases the button and then reloads; the reload continues in the background and
+   the new numbers appear when it completes. If no read within the budget shows a finished or
+   failed run (it is still running, every read failed, or a result arrived only after the
+   deadline), the app says the result is not confirmed yet, releases the button and does not
+   reload; reload later with ⌘R.
+
+The button is therefore busy at most three minutes after the run id is decoded, and at most
+3 min 15 s after you pressed it (the start request also gives up after 15 s). Changing the server
+address cancels running syncs and discards their results; a sync is always sent to the server
+that was selected when you pressed the button, and one that has not been sent yet when you switch
+is never sent.
 
 ## What the states mean
 

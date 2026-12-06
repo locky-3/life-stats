@@ -220,22 +220,24 @@ Do not import a newer full export afterwards: it contains the Shortcuts period a
 
 ### If a day was counted twice anyway
 
-**The API cannot remove Apple Health events today.** Only `manual` entries can be deleted, an
-import cannot be limited to a date range, and imported rows cannot be edited. Do **not** delete
-the database to start over: it also holds your manual entries and every other connector's history
-and sync state, and re-importing the export does not bring those back.
+A range delete exists: `DELETE /api/v1/connectors/apple_health/events` removes stored Apple Health
+rows by local day, kinds and origin, see the
+[API reference](../connectors/apple_health.md#delete-a-date-range). It is a blunt tool.
 
-What you can do without losing other data:
+**It removes every Apple Health row of the selected kinds, days and origin: export rows and
+Shortcuts rows alike.** Export-only data (for example a workout Shortcuts never sent) may not be
+recoverable afterwards without a backup or the original export. Back up the `statquest-data`
+volume first. There is **no guided double-count repair yet**: do not combine a delete with a
+re-import unless you understand exactly which rows you delete and that the data you import covers
+them. Do not delete the database to start over: it also holds your manual entries and every other
+connector's history and sync state.
 
-- **Steps and sleep sent by Shortcuts** (aggregates): send the **same window** again with
-  `"value": 0`. Because the window identity matches, the server replaces the Shortcuts total with
-  0 and the export's data for that day remains. This is reversible: sending the real value for the
-  same window restores it. Use exactly the same instants as the original (the offset may be
-  written differently; the instant must match).
-- **Workouts sent by Shortcuts** and **anything from the export** cannot be neutralized: a workout
-  with a different value is a new event, and export rows cannot be addressed. They stay counted
-  twice until the server offers a range delete; this is requested in
-  `.agents/proposals/macos-app-api.md`.
+For a Shortcuts **aggregate** (steps, sleep) there is a safer, reversible alternative: send the
+**same window** again with `"value": 0`. Because the window identity matches, the server replaces
+the Shortcuts total with 0 and the export's data for that day remains. Sending the real value for
+the same window restores it. Use exactly the same instants as the original (the offset may be
+written differently; the instant must match). Workouts sent by Shortcuts cannot be neutralized
+this way: a workout with a different value is a new event.
 
 ## Checking it works
 
