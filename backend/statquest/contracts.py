@@ -209,6 +209,7 @@ class PushPayload:
 
     `file_path` is used for large uploads (e.g. Apple Health export.xml / export.zip),
     which core streams to a temp file first. The connector must not delete it.
+    Import time bounds apply only to Apple Health file uploads.
     """
 
     content_type: str
@@ -216,6 +217,8 @@ class PushPayload:
     body: bytes | None = None
     file_path: Path | None = None
     filename: str | None = None
+    import_since: datetime | None = None
+    import_until: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

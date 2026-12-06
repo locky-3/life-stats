@@ -74,6 +74,25 @@ def _identity(*parts: object) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+def _shortcut_identity(kind: str, start: datetime, end: datetime, value: float | None) -> str:
+    if value is None:
+        return _identity("shortcut-total", kind, start, end)
+    return _identity("shortcut", kind, start, end, value)
+
+
+def is_shortcut_event(identity: str, kind: str, start: datetime, end: datetime | None, value: float) -> bool:
+    if end is None:
+        return False
+    start, end = start.astimezone(UTC), end.astimezone(UTC)
+    if identity in (
+        _shortcut_identity(kind, start, end, None),
+        _shortcut_identity(kind, start, end, value),
+    ):
+        return True
+    # Storage may normalize signed zero while the JSON used for hashing distinguishes it.
+    return value == 0 and identity == _shortcut_identity(kind, start, end, -value)
+
+
 def _event(
     identity: str, kind: str, start: datetime, end: datetime, value: float, sport: str | None = None
 ) -> Event:
@@ -161,7 +180,7 @@ def _sleep_events(ranges: set[tuple[datetime, datetime]]) -> Iterator[Event]:
     )
 
 
-def _parse_export(stream: IO[bytes], timezone: ZoneInfo) -> list[Event]:
+def _parse_export(stream: IO[bytes], timezone: ZoneInfo, payload: PushPayload) -> list[Event]:
     events: dict[str, Event] = {}
     totals: dict[tuple[str, datetime], dict[tuple[str, str], float]] = {}
     sleep: set[tuple[datetime, datetime]] = set()
@@ -176,6 +195,12 @@ def _parse_export(stream: IO[bytes], timezone: ZoneInfo) -> list[Event]:
 
         try:
             start, end = _interval(attr["startDate"], attr["endDate"], timezone)
+            # Filter the Health samples before combining them into hours or sleep sessions.
+            anchor = end if workout or kind is None else start
+            if (payload.import_since is not None and anchor <= payload.import_since) or (
+                payload.import_until is not None and anchor > payload.import_until
+            ):
+                continue
             if kind is None:
                 if end > start:
                     sleep.add((start, end))
@@ -225,7 +250,7 @@ def _parse_export(stream: IO[bytes], timezone: ZoneInfo) -> list[Event]:
     return result
 
 
-def _read_zip(stream: IO[bytes], timezone: ZoneInfo) -> list[Event]:
+def _read_zip(stream: IO[bytes], timezone: ZoneInfo, payload: PushPayload) -> list[Event]:
     with ZipFile(stream) as archive:
         exports = []
         for member in archive.infolist():
@@ -243,10 +268,10 @@ def _read_zip(stream: IO[bytes], timezone: ZoneInfo) -> list[Event]:
         if member.file_size > MAX_COMPRESSION_RATIO * max(member.compress_size, 1):
             raise PayloadError("Apple Health ZIP export exceeds the maximum compression ratio")
         with archive.open(member) as xml:
-            return _parse_export(xml, timezone)
+            return _parse_export(xml, timezone, payload)
 
 
-def _read_export(path: Path, timezone: ZoneInfo) -> list[Event]:
+def _read_export(path: Path, timezone: ZoneInfo, payload: PushPayload) -> list[Event]:
     try:
         with path.open("rb") as stream:
             if os.fstat(stream.fileno()).st_size > MAX_XML_BYTES:
@@ -254,8 +279,8 @@ def _read_export(path: Path, timezone: ZoneInfo) -> list[Event]:
             zipped = is_zipfile(stream)
             stream.seek(0)
             if zipped:
-                return _read_zip(stream, timezone)
-            return _parse_export(stream, timezone)
+                return _read_zip(stream, timezone, payload)
+            return _parse_export(stream, timezone, payload)
     except DefusedXmlException:
         raise PayloadError("XML entities and external references are forbidden") from None
     except (OSError, EOFError, BadZipFile, RuntimeError, ParseError, ValueError, OverflowError):
@@ -288,10 +313,7 @@ def _read_shortcut(body: bytes, timezone: ZoneInfo) -> list[Event]:
             lower, upper = SHORTCUT_VALUE_RANGES.get(sample.type, (0.0, math.inf))
             if not math.isfinite(sample.value) or not lower <= sample.value <= upper:
                 raise PayloadError(f"Apple Health Shortcuts samples[{index}].value is out of range")
-            if sample.aggregate:
-                identity = _identity("shortcut-total", sample.type, start, end)
-            else:
-                identity = _identity("shortcut", sample.type, start, end, sample.value)
+            identity = _shortcut_identity(sample.type, start, end, None if sample.aggregate else sample.value)
             events[identity] = _event(identity, sample.type, start, end, sample.value)
         except (KeyError, ValueError, OverflowError):
             raise PayloadError(f"Invalid Apple Health Shortcuts samples[{index}]") from None
@@ -308,7 +330,7 @@ class AppleHealthConnector(Connector):
     async def handle_push(self, payload: PushPayload) -> list[Event]:
         timezone = ZoneInfo(self.settings.timezone)
         if payload.file_path is not None and payload.body is None:
-            return await asyncio.to_thread(_read_export, payload.file_path, timezone)
+            return await asyncio.to_thread(_read_export, payload.file_path, timezone, payload)
         if payload.body is not None and payload.file_path is None:
             return await asyncio.to_thread(_read_shortcut, payload.body, timezone)
         raise PayloadError("Provide either an Apple Health export file or Shortcuts JSON")

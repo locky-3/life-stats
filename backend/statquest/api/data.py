@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hmac
-from datetime import datetime
+import logging
+from dataclasses import replace
+from datetime import UTC, date, datetime
 from typing import Annotated, Any
 
 from anyio import to_thread
-from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from starlette.requests import ClientDisconnect
 
 from statquest.api import schemas
@@ -28,6 +30,8 @@ from statquest.core import storage
 from statquest.core.registry import CONNECTOR_ID, Registration
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+LocalDay = Annotated[str, Query(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
 
 
 def registration(runtime: CurrentRuntime, connector_id: str) -> Registration:
@@ -200,8 +204,7 @@ async def accept_push(
     return schemas.PushAccepted(accepted=count)
 
 
-@router.post("/connectors/{connector_id}/push", response_model=schemas.PushAccepted)
-async def push(connector_id: str, request: Request, runtime: CurrentRuntime) -> schemas.PushAccepted:
+async def require_webhook_token(request: Request, runtime: CurrentRuntime) -> None:
     token = runtime.settings.webhook_token
     if token is None or not token.get_secret_value():
         raise HTTPException(503, "Webhook token is not configured")
@@ -210,6 +213,50 @@ async def push(connector_id: str, request: Request, runtime: CurrentRuntime) -> 
         supplied.encode(), token.get_secret_value().encode()
     ):
         raise HTTPException(401, "Invalid bearer token", headers={"WWW-Authenticate": "Bearer"})
+
+
+@router.delete(
+    "/connectors/apple_health/events",
+    response_model=schemas.AppleHealthEventsDeleted,
+    dependencies=[Depends(require_webhook_token)],
+)
+async def delete_apple_health_events(
+    runtime: CurrentRuntime,
+    start: LocalDay,
+    end: LocalDay,
+    kinds: str | None = None,
+    origin: storage.AppleHealthOrigin = "all",
+) -> schemas.AppleHealthEventsDeleted:
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise HTTPException(422, "Invalid calendar date") from None
+    if not 0 <= (last - first).days < 3660:
+        raise HTTPException(422, "Dates must span 1 to 3660 calendar days")
+    selected = None if kinds is None else [kind.strip() for kind in kinds.split(",")]
+    if selected is not None and not all(kind in METRIC_KINDS for kind in selected):
+        raise HTTPException(422, "Unknown metric kind")
+    deleted = await to_thread.run_sync(
+        storage.delete_apple_health_events,
+        runtime.db,
+        runtime.settings.timezone,
+        first,
+        last,
+        selected,
+        origin,
+    )
+    if deleted:
+        runtime.ingestion.request_recompute()
+    logger.info("Deleted %d Apple Health events", deleted)
+    return schemas.AppleHealthEventsDeleted(deleted=deleted)
+
+
+@router.post(
+    "/connectors/{connector_id}/push",
+    response_model=schemas.PushAccepted,
+    dependencies=[Depends(require_webhook_token)],
+)
+async def push(connector_id: str, request: Request, runtime: CurrentRuntime) -> schemas.PushAccepted:
     connector = require_connector(registration(runtime, connector_id), ConnectorMode.PUSH)
     body = bytearray()
     try:
@@ -230,6 +277,18 @@ async def push(connector_id: str, request: Request, runtime: CurrentRuntime) -> 
     )
 
 
+def parse_import_bound(value: str | None, name: str) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is not None:
+            return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
+        pass
+    raise HTTPException(422, f"{name} must be an ISO-8601 timestamp with an offset")
+
+
 @router.post(
     "/connectors/{connector_id}/import",
     response_model=schemas.PushAccepted,
@@ -248,9 +307,24 @@ async def push(connector_id: str, request: Request, runtime: CurrentRuntime) -> 
         }
     },
 )
-async def import_file(connector_id: str, request: Request, runtime: CurrentRuntime) -> schemas.PushAccepted:
+async def import_file(
+    connector_id: str,
+    request: Request,
+    runtime: CurrentRuntime,
+    since: Annotated[
+        str | None, Query(description="Apple Health only. Exclusive ISO-8601 lower bound.")
+    ] = None,
+    until: Annotated[
+        str | None, Query(description="Apple Health only. Inclusive ISO-8601 upper bound.")
+    ] = None,
+) -> schemas.PushAccepted:
+    if (since is not None or until is not None) and connector_id != "apple_health":
+        raise HTTPException(422, "Import time bounds are only supported for Apple Health")
+    lower, upper = parse_import_bound(since, "since"), parse_import_bound(until, "until")
+    if lower is not None and upper is not None and lower >= upper:
+        raise HTTPException(422, "since must be earlier than until")
     connector = require_connector(registration(runtime, connector_id), ConnectorMode.PUSH)
     async with read_upload(
         request, runtime.settings.data_dir / "tmp", runtime.settings.max_upload_mb * MIB
     ) as payload:
-        return await accept_push(connector, payload, runtime)
+        return await accept_push(connector, replace(payload, import_since=lower, import_until=upper), runtime)
